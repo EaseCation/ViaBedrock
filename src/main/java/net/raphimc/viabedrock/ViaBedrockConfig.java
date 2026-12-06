@@ -73,6 +73,7 @@ public class ViaBedrockConfig extends Config implements net.raphimc.viabedrock.p
     private String language;
     private String viaProxyAuthSecret;
     private boolean enableServerEntityAnimation;
+    private boolean enableCustomEntityItemModels;
     private int javaSkinFetchTimeout;
     private boolean sendTabList;
     private String tabListHeader;
@@ -154,6 +155,7 @@ public class ViaBedrockConfig extends Config implements net.raphimc.viabedrock.p
         this.language = this.getString("language", "");
         this.viaProxyAuthSecret = this.getString("viaproxy-auth-secret", "");
         this.enableServerEntityAnimation = this.getBoolean("enable-server-entity-animation", true);
+        this.enableCustomEntityItemModels = this.getBoolean("enable-custom-entity-item-models", true);
         this.javaSkinFetchTimeout = this.getInt("java-skin-fetch-timeout", 1000);
         final ConfigSection tabList = this.getSection("tab-list");
         this.sendTabList = getBoolean(tabList, "enabled", true);
@@ -403,6 +405,11 @@ public class ViaBedrockConfig extends Config implements net.raphimc.viabedrock.p
     @Override
     public boolean shouldEnableServerEntityAnimation() {
         return this.enableServerEntityAnimation;
+    }
+
+    @Override
+    public boolean shouldEnableCustomEntityItemModels() {
+        return this.enableCustomEntityItemModels;
     }
 
     @Override
