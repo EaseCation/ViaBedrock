@@ -221,6 +221,14 @@ public interface ViaBedrockConfig extends Config {
     boolean shouldEnableServerEntityAnimation();
 
     /**
+     * @return If true, generates Java item models and textures for custom Bedrock entities during resource pack conversion.
+     * When disabled, custom entity item models and entity item textures are omitted from the generated Java resource pack.
+     */
+    default boolean shouldEnableCustomEntityItemModels() {
+        return true;
+    }
+
+    /**
      * @return The timeout in milliseconds for fetching Java Edition skin from Mojang API during login.
      * Set to 0 to disable Java skin fetching (always use Steve).
      */

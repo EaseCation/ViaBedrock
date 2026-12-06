@@ -80,6 +80,11 @@ viaproxy-auth-secret: ""
 # When disabled, custom entities will only show as invisible interaction boxes (upstream behavior).
 # This setting has no effect when ViaBedrockUtility mod is installed (client-side rendering is always used).
 enable-server-entity-animation: true
+# Enables generating Java item models and textures (assets/viabedrock/textures/item/entities/*,
+# assets/viabedrock/models/entities/*, assets/viabedrock/items/entities/*) for custom Bedrock entities.
+# Disable on deployments where ViaBedrockUtility renders custom entities client-side so large custom
+# entity texture sheets are not stitched into the Java item atlas.
+enable-custom-entity-item-models: true
 # Timeout (ms) for fetching Java Edition skin from Mojang API during login.
 # Set to 0 to disable Java skin fetching (always use Steve).
 # The fetch runs asynchronously during the Bedrock server handshake, so actual blocking

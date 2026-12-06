@@ -25,6 +25,7 @@ import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.api.resourcepack.content.Content;
 import net.raphimc.viabedrock.api.resourcepack.definition.EntityDefinitions;
 import net.raphimc.viabedrock.api.util.StringUtil;
+import net.raphimc.viabedrock.platform.ViaBedrockConfig;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import org.cube.converter.converter.enums.RotationType;
 import org.cube.converter.model.element.Parent;
@@ -33,22 +34,39 @@ import org.cube.converter.model.impl.java.JavaItemModel;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.logging.Level;
 
 public class CustomEntityResourceRewriter extends ItemModelResourceRewriter {
 
     private static final String SUB_FOLDER = "entities";
 
+    private final BooleanSupplier enabledSupplier;
+
     public static ItemModel getItemModel(final String entityIdentifier) {
         return new ItemModel(Key.of("viabedrock", SUB_FOLDER + '/' + StringUtil.makeIdentifierValueSafe(entityIdentifier)));
     }
 
     public CustomEntityResourceRewriter() {
+        this(CustomEntityResourceRewriter::isConfiguredEnabled);
+    }
+
+    CustomEntityResourceRewriter(final BooleanSupplier enabledSupplier) {
         super(SUB_FOLDER);
+        this.enabledSupplier = Objects.requireNonNull(enabledSupplier, "enabledSupplier");
+    }
+
+    private static boolean isConfiguredEnabled() {
+        final ViaBedrockConfig config = ViaBedrock.getConfig();
+        return config == null || config.shouldEnableCustomEntityItemModels();
     }
 
     @Override
     public void apply(final ResourcePackStorage resourcePackStorage, final Content javaContent) {
+        if (!this.enabledSupplier.getAsBoolean()) {
+            return;
+        }
         for (Map.Entry<String, EntityDefinitions.EntityDefinition> entityEntry : resourcePackStorage.getEntities().entities().entrySet()) {
             final EntityDefinitions.EntityDefinition entityDefinition = entityEntry.getValue();
             final Map<String, JsonObject> javaModelDefinitions = new HashMap<>();
@@ -105,6 +123,13 @@ public class CustomEntityResourceRewriter extends ItemModelResourceRewriter {
             }
             this.putItemDefinition(javaContent, entityEntry.getKey(), javaModelDefinitions, resourcePackStorage.isSupportsFreeRotation());
         }
+    }
+
+    @Override
+    public String artifactFingerprint() {
+        return this.enabledSupplier.getAsBoolean()
+                ? super.artifactFingerprint()
+                : super.artifactFingerprint() + ":disabled";
     }
 
 }

@@ -18,6 +18,8 @@ import java.nio.file.Path;
 import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ViaBedrockConfigTest {
 
@@ -84,6 +86,23 @@ class ViaBedrockConfigTest {
         assertEquals("test-secret", config.getRemotePackServiceSecret());
         assertEquals(1500, config.getRemotePackServiceConnectTimeoutMillis());
         assertEquals(9000, config.getRemotePackServiceRequestTimeoutMillis());
+    }
+
+    @Test
+    void loadsEnableCustomEntityItemModelsWithTrueDefault(@TempDir final Path tempDir) throws Exception {
+        final Path defaultConfigFile = tempDir.resolve("default-viabedrock.yml");
+        Files.writeString(defaultConfigFile, "");
+
+        final ViaBedrockConfig defaultConfig = new ViaBedrockConfig(defaultConfigFile.toFile(), Logger.getAnonymousLogger());
+        defaultConfig.reload();
+        assertTrue(defaultConfig.shouldEnableCustomEntityItemModels());
+
+        final Path disabledConfigFile = tempDir.resolve("disabled-viabedrock.yml");
+        Files.writeString(disabledConfigFile, "enable-custom-entity-item-models: false\n");
+
+        final ViaBedrockConfig disabledConfig = new ViaBedrockConfig(disabledConfigFile.toFile(), Logger.getAnonymousLogger());
+        disabledConfig.reload();
+        assertFalse(disabledConfig.shouldEnableCustomEntityItemModels());
     }
 
 }
