@@ -27,6 +27,7 @@ import net.raphimc.viabedrock.api.modinterface.ECClientLightInterface;
 import net.raphimc.viabedrock.experimental.custommapping.CustomMappingSyncStorage;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.storage.ClientLightStorage;
+import net.raphimc.viabedrock.protocol.storage.InventoryBootstrapQueue;
 import net.raphimc.viabedrock.protocol.storage.JoinGate;
 
 public class ConfigurationPackets {
@@ -55,6 +56,10 @@ public class ConfigurationPackets {
                 if (joinGate.trySendJavaLogin()) {
                     joinGate.sendReadyPlayerChunk();
                 }
+            }
+            final InventoryBootstrapQueue inventoryBootstrapQueue = wrapper.user().get(InventoryBootstrapQueue.class);
+            if (inventoryBootstrapQueue != null) {
+                inventoryBootstrapQueue.onConfigurationAcknowledged();
             }
         });
         protocol.registerServerbound(ServerboundPackets26_1.CONFIGURATION_ACKNOWLEDGED, null, wrapper -> {

@@ -243,4 +243,28 @@ class InventoryBootstrapQueueTest {
         return Unpooled.buffer(1).writeByte(value);
     }
 
+
+    @Test
+    void defersRegistryTimeoutUntilClientAcknowledgesFinishConfiguration() {
+        final InventoryBootstrapQueue queue = this.newQueue(8, 1024);
+        final ByteBuf hotbar = payload(1);
+
+        queue.deferOwnedPayload(ClientboundBedrockPackets.PLAYER_HOTBAR, hotbar, State.CONFIGURATION);
+        queue.onPlayReady(true);
+        this.channel.runPendingTasks();
+
+        // While ViaProxy pauses backend autoRead awaiting C2S FINISH_CONFIGURATION, timeout must not arm.
+        queue.onRegistryTimeout();
+        assertTrue(this.failures.isEmpty());
+        assertEquals(1, hotbar.refCnt());
+
+        // Once the Java client acknowledges configuration and backend reads resume, ITEM_REGISTRY arrives and replays.
+        queue.onConfigurationAcknowledged();
+        queue.onItemRegistryReady();
+        this.channel.runPendingTasks();
+
+        assertEquals(List.of(ClientboundBedrockPackets.PLAYER_HOTBAR), this.replayedPackets);
+        assertEquals(0, hotbar.refCnt());
+        assertTrue(this.failures.isEmpty());
+    }
 }

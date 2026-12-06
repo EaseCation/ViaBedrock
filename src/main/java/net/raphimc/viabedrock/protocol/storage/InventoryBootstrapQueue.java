@@ -59,6 +59,7 @@ public final class InventoryBootstrapQueue extends StoredObject {
     private DeferredPacket earlyItemRegistry;
     private ScheduledFuture<?> registryTimeoutTask;
     private boolean playReady;
+    private boolean awaitingConfigurationAck;
     private boolean registryReady;
     private boolean flushScheduled;
     private boolean flushing;
@@ -151,10 +152,24 @@ public final class InventoryBootstrapQueue extends StoredObject {
     }
 
     public void onPlayReady() {
+        this.onPlayReady(false);
+    }
+
+    public void onPlayReady(final boolean awaitingConfigurationAck) {
         if (this.failed) {
             return;
         }
         this.playReady = true;
+        this.awaitingConfigurationAck = awaitingConfigurationAck;
+        this.ensureRegistryTimeout();
+        this.scheduleFlush();
+    }
+
+    public void onConfigurationAcknowledged() {
+        if (this.failed) {
+            return;
+        }
+        this.awaitingConfigurationAck = false;
         this.ensureRegistryTimeout();
         this.scheduleFlush();
     }
@@ -169,7 +184,7 @@ public final class InventoryBootstrapQueue extends StoredObject {
     }
 
     void onRegistryTimeout() {
-        if (!this.failed && this.playReady && !this.registryReady && !this.inventoryPackets.isEmpty()) {
+        if (!this.failed && this.playReady && !this.registryReady && !this.awaitingConfigurationAck && !this.inventoryPackets.isEmpty()) {
             this.fail("Timed out waiting for ITEM_REGISTRY with " + this.inventoryPackets.size() + " deferred inventory packets", null);
         }
     }
@@ -277,7 +292,7 @@ public final class InventoryBootstrapQueue extends StoredObject {
     }
 
     private void ensureRegistryTimeout() {
-        if (this.failed || !this.playReady || this.registryReady || this.inventoryPackets.isEmpty() || this.registryTimeoutTask != null) {
+        if (this.failed || !this.playReady || this.registryReady || this.awaitingConfigurationAck || this.inventoryPackets.isEmpty() || this.registryTimeoutTask != null) {
             return;
         }
         final Channel channel = this.user().getChannel();

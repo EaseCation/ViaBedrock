@@ -110,6 +110,10 @@ public class InventoryContainer extends Container {
     }
 
     public void setSelectedHotbarSlot(final byte slot, final PacketWrapper mobEquipment) {
+        if (slot < 0 || slot >= 9) {
+            mobEquipment.cancel();
+            return;
+        }
         final BedrockItem oldItem = this.getItem(this.selectedHotbarSlot);
         final BedrockItem newItem = this.getItem(slot);
         this.selectedHotbarSlot = slot;

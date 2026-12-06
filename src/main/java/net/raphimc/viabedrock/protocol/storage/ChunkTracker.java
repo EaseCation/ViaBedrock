@@ -323,6 +323,9 @@ public class ChunkTracker extends StoredObject {
         final BlockStateRewriter blockStateRewriter = this.user().get(BlockStateRewriter.class);
         final CustomMappingAccess customAccess = this.user().get(CustomMappingSyncStorage.class).access();
         final List<DataPalette> blockPalettes = section.palettes(PaletteType.BLOCKS);
+        if (blockPalettes.isEmpty()) {
+            return new CustomMappingAccess.JavaBlockStateResolution(ProtocolConstants.JAVA_AIR_ID, CustomMappingAccess.FallbackReason.VANILLA);
+        }
 
         final int blockState0 = blockPalettes.get(0).idAt(sectionX, sectionY, sectionZ);
         final int mappedJavaBlockState = blockStateRewriter.javaId(blockState0);
