@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.experimental.storage;
 
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.api.minecraft.Quaternion;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
 import com.viaversion.viaversion.api.minecraft.Vector3f;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes1_21_11;
@@ -39,11 +40,13 @@ import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.types.BedrockTypes;
+import org.joml.Quaternionf;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.logging.Level;
 
@@ -52,25 +55,25 @@ import java.util.logging.Level;
  * TEXT_DISPLAY entities, for {@code Text} type shapes only.
  * <p>
  * Bedrock servers (e.g. CodeFunCore via SynapseAPI's {@code addShape}/{@code removeShape})
- * draw floating debug text panels using the Script Debug Drawer. Java edition has no equivalent,
- * so without this translation those panels are invisible to Java clients. Each {@code Text} shape
- * becomes a virtual TEXT_DISPLAY entity, mirroring the approach used by {@link MultilineNametagTracker}.
+ * draw floating or fixed-orientation text panels using the Script Debug Drawer. Java edition has
+ * no equivalent, so without this translation those panels are invisible to Java clients. Each
+ * {@code Text} shape becomes a virtual TEXT_DISPLAY entity, mirroring {@link MultilineNametagTracker}.
  * <p>
  * Non-text shapes (Line/Box/Sphere/Circle/Arrow) are parsed (to keep the multi-entry stream
  * aligned) but otherwise dropped.
- * <p>
- * The packet is a delta stream keyed by shape id: an entry with a present {@code type} is an
- * add/replace; an entry with an absent {@code type} is a removal. Shapes may have a finite
- * lifespan ({@code totalTimeLeft}), may be attached to an entity ({@code attachedEntityRuntimeId}),
- * and are all cleared on dimension change (the Java client clears all entities then anyway).
  */
 public class ScriptDebugTextTracker extends StoredObject {
 
-    private static final int DEFAULT_BACKGROUND_COLOR = 0x40000000; // semi-transparent black, like vanilla nametags
-    private static final byte BILLBOARD_FIXED = 0;
-    private static final byte BILLBOARD_CENTER = 3; // face camera on all axes
-    private static final byte STYLE_SEE_THROUGH = 0x02; // render through blocks
-    private static final float DEFAULT_VIEW_RANGE_BLOCKS = 64.0f; // view_range == 1.0 ~= 64 blocks
+    static final int DEFAULT_BACKGROUND_COLOR = 0x40000000; // semi-transparent black, like vanilla nametags
+    static final int FULL_BRIGHT_OVERRIDE = (15 << 4) | (15 << 20); // Brightness.FULL_BRIGHT.pack()
+    static final int UNWRAPPED_LINE_WIDTH = 1024;
+    static final byte BILLBOARD_FIXED = 0;
+    static final byte BILLBOARD_CENTER = 3; // face camera on all axes
+    static final byte STYLE_SEE_THROUGH = 0x02; // render through blocks
+    static final float DEFAULT_VIEW_RANGE_BLOCKS = 64.0f; // view_range == 1.0 ~= 64 blocks
+    static final float TEXT_DISPLAY_PIXEL_TO_BLOCK = 0.025f;
+    static final int TEXT_DISPLAY_LINE_HEIGHT_PX = 10; // Font.lineHeight (9) + 1
+    private static final Quaternion IDENTITY_ROTATION = new Quaternion(0F, 0F, 0F, 1F);
     private static final String PASSENGER_SOURCE = "script-debug-text";
 
     private final Map<Long, ShapeInfo> shapes = new HashMap<>();
@@ -108,14 +111,14 @@ public class ScriptDebugTextTracker extends StoredObject {
 
     // ---- Packet parsing (Bedrock 1.26.20 PrimitiveShapesPacket wire format) ----
 
-    private void handlePrimitiveShapes(final PacketWrapper wrapper) {
+    void handlePrimitiveShapes(final PacketWrapper wrapper) {
         final int count = wrapper.read(BedrockTypes.UNSIGNED_VAR_INT); // entry count
         for (int i = 0; i < count; i++) {
             final long id = wrapper.read(BedrockTypes.UNSIGNED_VAR_LONG); // shape id
             final Byte typeByte = readOptional(wrapper, Types.BYTE); // optional type (ordinal)
             final Position3f location = readOptional(wrapper, BedrockTypes.POSITION_3F);
             final Float scale = readOptional(wrapper, BedrockTypes.FLOAT_LE);
-            readOptional(wrapper, BedrockTypes.POSITION_3F); // rotation (Euler) — not applied (text faces camera)
+            final Position3f rotation = readOptional(wrapper, BedrockTypes.POSITION_3F); // Euler [Pitch, Yaw, Roll] in degrees
             final Float totalTimeLeft = readOptional(wrapper, BedrockTypes.FLOAT_LE);
             final Float maxRenderDistance = readOptional(wrapper, BedrockTypes.FLOAT_LE);
             readOptional(wrapper, BedrockTypes.INT_LE); // color — text color is driven by § codes in the text
@@ -163,7 +166,8 @@ public class ScriptDebugTextTracker extends StoredObject {
             }
 
             if (type == ScriptModuleDebugUtilities_ScriptDebugShapeType.Text) {
-                upsertText(id, location, scale, totalTimeLeft, maxRenderDistance, attachedRuntimeId, text != null ? text : "", textRotation, backgroundColor, depthTest);
+                upsertText(id, location, scale, rotation, totalTimeLeft, maxRenderDistance, attachedRuntimeId,
+                        text != null ? text : "", textRotation, backgroundColor, depthTest);
             } else {
                 // Non-text shape: not rendered. If this id previously held a text display, remove it.
                 if (shapes.containsKey(id)) {
@@ -179,32 +183,44 @@ public class ScriptDebugTextTracker extends StoredObject {
 
     // ---- Shape lifecycle ----
 
-    private void upsertText(final long id, final Position3f location, final Float scale,
+    private void upsertText(final long id, final Position3f location, final Float scale, final Position3f rotation,
                             final Float totalTimeLeft, final Float maxRenderDistance, final Long attachedRuntimeId,
                             final String text, final boolean textRotation, final Integer backgroundColor, final boolean depthTest) {
         final ShapeInfo existing = shapes.get(id);
-        if (existing != null && existing.matches(text, scale, location, attachedRuntimeId)) {
-            return; // unchanged re-send — nothing to do
-        }
-        if (existing != null) {
-            remove(id); // changed — recreate cleanly (avoids partial-update edge cases)
-        }
-        create(id, location, scale, totalTimeLeft, maxRenderDistance, attachedRuntimeId, text, textRotation, backgroundColor, depthTest);
-    }
-
-    private void create(final long id, final Position3f location, final Float scale,
-                        final Float totalTimeLeft, final Float maxRenderDistance, final Long attachedRuntimeId,
-                        final String text, final boolean textRotation, final Integer backgroundColor, final boolean depthTest) {
         if (TextUtil.stripFormatting(text).isEmpty() && !text.contains("\n")) {
-            // Nothing visible to show.
+            if (existing != null) {
+                remove(id);
+            }
             return;
         }
+        final Long expiryTick = computeExpiryTick(totalTimeLeft);
+        if (existing != null) {
+            if (existing.matches(text, scale, location, rotation, maxRenderDistance, attachedRuntimeId, textRotation, backgroundColor, depthTest)) {
+                existing.expiryTick = expiryTick;
+                return; // unchanged re-send — nothing to do
+            }
+            if (Objects.equals(existing.attachedRuntimeId, attachedRuntimeId)
+                    && (existing.attachedHostJavaId != -1 || Objects.equals(existing.location, location))) {
+                // In-place metadata update avoids destroying/respawning entities every second (e.g. countdown timers).
+                existing.updateInPlace(text, scale, location, rotation, maxRenderDistance, textRotation, backgroundColor, depthTest, expiryTick);
+                sendEntityData(existing, existing.attachedHostJavaId != -1);
+                return;
+            }
+            remove(id);
+        }
+        create(id, location, scale, rotation, expiryTick, maxRenderDistance, attachedRuntimeId, text, textRotation, backgroundColor, depthTest);
+    }
+
+    private void create(final long id, final Position3f location, final Float scale, final Position3f rotation,
+                        final Long expiryTick, final Float maxRenderDistance, final Long attachedRuntimeId,
+                        final String text, final boolean textRotation, final Integer backgroundColor, final boolean depthTest) {
         final EntityTracker entityTracker = this.user().get(EntityTracker.class);
         if (entityTracker == null) return;
 
         final int javaId = entityTracker.getNextJavaEntityId();
         final UUID uuid = UUID.randomUUID();
-        final ShapeInfo info = new ShapeInfo(javaId, uuid, text, scale, location, attachedRuntimeId);
+        final ShapeInfo info = new ShapeInfo(javaId, uuid, text, scale, location, rotation, maxRenderDistance,
+                attachedRuntimeId, textRotation, backgroundColor, depthTest, expiryTick);
 
         // Resolve attachment: if attached to a (known) entity, ride it via SET_PASSENGERS so the
         // client keeps it in sync; otherwise spawn at the shape's absolute world location.
@@ -225,12 +241,6 @@ public class ScriptDebugTextTracker extends StoredObject {
             }
         }
         info.attachedHostJavaId = hostJavaId;
-
-        // Finite lifespan → schedule auto-removal so the display does not linger forever.
-        if (totalTimeLeft != null && totalTimeLeft > 0 && totalTimeLeft < Float.MAX_VALUE) {
-            info.expiryTick = tickCounter + Math.round(totalTimeLeft * 20.0);
-        }
-
         shapes.put(id, info);
 
         final PacketWrapper addEntity = PacketWrapper.create(ClientboundPackets26_1.ADD_ENTITY, this.user());
@@ -247,58 +257,127 @@ public class ScriptDebugTextTracker extends StoredObject {
         addEntity.write(Types.VAR_INT, 0); // data
         addEntity.send(BedrockProtocol.class);
 
-        sendEntityData(info, text, scale, maxRenderDistance, textRotation, backgroundColor, depthTest, hostJavaId != -1);
+        sendEntityData(info, hostJavaId != -1);
 
         if (hostJavaId != -1) {
-            // When attached, the shape's location is an offset from the entity; SET_PASSENGERS keeps
-            // the display synced to the host. The passenger attachment point differs from the entity
-            // root, so the offset is approximate, but the display correctly follows the entity.
             refreshHostPassengers(hostJavaId);
         }
     }
 
-    private void sendEntityData(final ShapeInfo info, final String text, final Float scale, final Float maxRenderDistance,
-                                final boolean textRotation, final Integer backgroundColor, final boolean depthTest, final boolean attached) {
+    private void sendEntityData(final ShapeInfo info, final boolean attached) {
         final List<EntityData> data = new ArrayList<>();
+        final float effectiveScale = effectiveScale(info.scale);
 
         // TEXT — content (TextUtil restores § color codes and \n line breaks into a component)
-        data.add(new EntityData(textDisplayIndex(EntityDataFields.TEXT), VersionedTypes.V26_1.entityDataTypes().componentType, TextUtil.stringToNbt(text)));
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.TEXT), VersionedTypes.V26_1.entityDataTypes().componentType, TextUtil.stringToNbt(info.text)));
+
+        // LINE_WIDTH — avoid unintended Java 200px wrapping on pre-formatted multiline boards.
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.LINE_WIDTH), VersionedTypes.V26_1.entityDataTypes().varIntType, UNWRAPPED_LINE_WIDTH));
 
         // BILLBOARD — Bedrock text faces the camera unless useRotation is set.
-        data.add(new EntityData(textDisplayIndex(EntityDataFields.BILLBOARD_RENDER_CONSTRAINTS), VersionedTypes.V26_1.entityDataTypes().byteType, textRotation ? BILLBOARD_FIXED : BILLBOARD_CENTER));
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.BILLBOARD_RENDER_CONSTRAINTS), VersionedTypes.V26_1.entityDataTypes().byteType, info.textRotation ? BILLBOARD_FIXED : BILLBOARD_CENTER));
 
-        // BACKGROUND_COLOR — explicit override or the vanilla-like semi-transparent black.
-        data.add(new EntityData(textDisplayIndex(EntityDataFields.BACKGROUND_COLOR), VersionedTypes.V26_1.entityDataTypes().varIntType, backgroundColor != null ? backgroundColor : DEFAULT_BACKGROUND_COLOR));
+        // BRIGHTNESS_OVERRIDE — Bedrock debug drawer text is always full-bright regardless of block light.
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.BRIGHTNESS_OVERRIDE), VersionedTypes.V26_1.entityDataTypes().varIntType, FULL_BRIGHT_OVERRIDE));
+
+        // BACKGROUND_COLOR — explicit override (including 0x00000000 for fully transparent) or default.
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.BACKGROUND_COLOR), VersionedTypes.V26_1.entityDataTypes().varIntType, info.backgroundColor != null ? info.backgroundColor : DEFAULT_BACKGROUND_COLOR));
 
         // TEXT_OPACITY — fully opaque.
         data.add(new EntityData(textDisplayIndex(EntityDataFields.TEXT_OPACITY), VersionedTypes.V26_1.entityDataTypes().byteType, (byte) -1));
 
         // VIEW_RANGE — Bedrock maximumRenderDistance is in blocks; Java view_range is a multiplier of ~64 blocks.
-        final float viewRange = maxRenderDistance != null && maxRenderDistance > 0 ? maxRenderDistance / DEFAULT_VIEW_RANGE_BLOCKS : 1.0f;
+        final float viewRange = info.maxRenderDistance != null && info.maxRenderDistance > 0 ? info.maxRenderDistance / DEFAULT_VIEW_RANGE_BLOCKS : 1.0f;
         data.add(new EntityData(textDisplayIndex(EntityDataFields.VIEW_RANGE), VersionedTypes.V26_1.entityDataTypes().floatType, viewRange));
 
         // STYLE_FLAGS — see_through when the shape always renders (depthTest == false).
-        data.add(new EntityData(textDisplayIndex(EntityDataFields.STYLE_FLAGS), VersionedTypes.V26_1.entityDataTypes().byteType, depthTest ? (byte) 0 : STYLE_SEE_THROUGH));
+        // Do not set FLAG_USE_DEFAULT_BACKGROUND (0x04) so transparent BACKGROUND_COLOR == 0 takes effect.
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.STYLE_FLAGS), VersionedTypes.V26_1.entityDataTypes().byteType, info.depthTest ? (byte) 0 : STYLE_SEE_THROUGH));
 
-        // SCALE — uniform scale when provided.
-        if (scale != null && scale > 0) {
-            data.add(new EntityData(textDisplayIndex(EntityDataFields.SCALE), VersionedTypes.V26_1.entityDataTypes().vector3FType, new Vector3f(scale, scale, scale)));
-        }
+        // SCALE — always emitted so in-place updates can reset scale back to 1.0.
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.SCALE), VersionedTypes.V26_1.entityDataTypes().vector3FType, new Vector3f(effectiveScale, effectiveScale, effectiveScale)));
 
-        // TRANSLATION — when attached, apply the shape's location as the offset from the passenger
-        // attachment point. When absolute, the entity is already at the shape location, so no offset.
-        final Vector3f translation;
-        if (attached && info.location != null) {
-            translation = new Vector3f(info.location.x(), info.location.y(), info.location.z());
-        } else {
-            translation = new Vector3f(0f, 0f, 0f);
-        }
+        // LEFT_ROTATION — apply full floating-point Euler orientation when fixed; identity when billboarding.
+        final Quaternionf leftRotationJoml = info.textRotation ? toJavaTextQuaternion(info.rotation) : new Quaternionf();
+        final Quaternion leftRotation = info.textRotation
+                ? new Quaternion(leftRotationJoml.x, leftRotationJoml.y, leftRotationJoml.z, leftRotationJoml.w)
+                : IDENTITY_ROTATION;
+        data.add(new EntityData(textDisplayIndex(EntityDataFields.LEFT_ROTATION), VersionedTypes.V26_1.entityDataTypes().quaternionType, leftRotation));
+
+        // TRANSLATION — compensate Java TEXT_DISPLAY's bottom-edge anchor to Bedrock's center anchor.
+        final Vector3f translation = computeTranslation(info.text, effectiveScale, info.location, info.textRotation, leftRotationJoml, attached);
         data.add(new EntityData(textDisplayIndex(EntityDataFields.TRANSLATION), VersionedTypes.V26_1.entityDataTypes().vector3FType, translation));
 
         final PacketWrapper setEntityData = PacketWrapper.create(ClientboundPackets26_1.SET_ENTITY_DATA, this.user());
         setEntityData.write(Types.VAR_INT, info.javaId);
         setEntityData.write(VersionedTypes.V26_1.entityDataList, data);
         setEntityData.send(BedrockProtocol.class);
+    }
+
+    /**
+     * Converts Bedrock Shape Euler rotation {@code [Pitch, Yaw, Roll]} (degrees) into the Java
+     * {@code TEXT_DISPLAY} {@code LEFT_ROTATION} quaternion.
+     * <p>
+     * In Java's {@code DisplayRenderer}, an unrotated {@code TEXT_DISPLAY} has its readable front
+     * face normal pointing along {@code +Z} and left-to-right text along {@code +X}, and
+     * {@code BILLBOARD_FIXED} applies {@code rotationYXZ(-toRadians(yaw), +toRadians(pitch), 0)}.
+     * Thus {@code yaw = 0} faces {@code +Z}, {@code yaw = 180} faces {@code -Z}, and for any yaw
+     * the front normal is {@code (-sin(yaw), 0, cos(yaw))}, matching Bedrock entity/plaque yaw.
+     */
+    static Quaternionf toJavaTextQuaternion(final Position3f rotation) {
+        if (rotation == null) {
+            return new Quaternionf();
+        }
+        final float pitchRad = (float) Math.toRadians(rotation.x());
+        final float yawRad = (float) Math.toRadians(rotation.y());
+        final float rollRad = (float) Math.toRadians(rotation.z());
+        return new Quaternionf().rotationYXZ(-yawRad, pitchRad, rollRad);
+    }
+
+    static float verticalCenterOffset(final String text, final float scale) {
+        final int lines = countLines(text);
+        final float totalHeightBlocks = (lines * TEXT_DISPLAY_LINE_HEIGHT_PX - 1) * TEXT_DISPLAY_PIXEL_TO_BLOCK * scale;
+        return -0.5f * totalHeightBlocks;
+    }
+
+    static int countLines(final String text) {
+        if (text == null || text.isEmpty()) {
+            return 1;
+        }
+        int lines = 1;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n') {
+                lines++;
+            }
+        }
+        return lines;
+    }
+
+    private static float effectiveScale(final Float scale) {
+        return scale != null && scale > 0F && Float.isFinite(scale) ? scale : 1.0F;
+    }
+
+    private static Vector3f computeTranslation(final String text, final float effectiveScale,
+                                               final Position3f location, final boolean textRotation,
+                                               final Quaternionf leftRotationJoml, final boolean attached) {
+        final float centerY = verticalCenterOffset(text, effectiveScale);
+        final org.joml.Vector3f centerOffset = new org.joml.Vector3f(0F, centerY, 0F);
+        if (textRotation) {
+            // Transformation order is T(translation) * R(leftRotation) * S(scale), so rotate the
+            // local vertical centering shift into entity space for tilted/rolled fixed plaques.
+            leftRotationJoml.transform(centerOffset);
+        }
+        if (attached && location != null) {
+            return new Vector3f(location.x() + centerOffset.x, location.y() + centerOffset.y, location.z() + centerOffset.z);
+        }
+        return new Vector3f(centerOffset.x, centerOffset.y, centerOffset.z);
+    }
+
+    private Long computeExpiryTick(final Float totalTimeLeft) {
+        if (totalTimeLeft != null && totalTimeLeft > 0 && totalTimeLeft < Float.MAX_VALUE) {
+            return tickCounter + Math.round(totalTimeLeft * 20.0);
+        }
+        return null;
     }
 
     private void remove(final long id) {
@@ -368,27 +447,61 @@ public class ScriptDebugTextTracker extends StoredObject {
     private static final class ShapeInfo {
         final int javaId;
         final UUID uuid;
-        final String text;
-        final Float scale;
-        final Position3f location;
         final Long attachedRuntimeId;
+        String text;
+        Float scale;
+        Position3f location;
+        Position3f rotation;
+        Float maxRenderDistance;
+        boolean textRotation;
+        Integer backgroundColor;
+        boolean depthTest;
         int attachedHostJavaId = -1;
         Long expiryTick; // null = infinite
 
-        ShapeInfo(final int javaId, final UUID uuid, final String text, final Float scale, final Position3f location, final Long attachedRuntimeId) {
+        ShapeInfo(final int javaId, final UUID uuid, final String text, final Float scale, final Position3f location,
+                  final Position3f rotation, final Float maxRenderDistance, final Long attachedRuntimeId,
+                  final boolean textRotation, final Integer backgroundColor, final boolean depthTest, final Long expiryTick) {
             this.javaId = javaId;
             this.uuid = uuid;
             this.text = text;
             this.scale = scale;
             this.location = location;
+            this.rotation = rotation;
+            this.maxRenderDistance = maxRenderDistance;
             this.attachedRuntimeId = attachedRuntimeId;
+            this.textRotation = textRotation;
+            this.backgroundColor = backgroundColor;
+            this.depthTest = depthTest;
+            this.expiryTick = expiryTick;
         }
 
-        boolean matches(final String text, final Float scale, final Position3f location, final Long attachedRuntimeId) {
-            return java.util.Objects.equals(this.text, text)
-                    && java.util.Objects.equals(this.scale, scale)
-                    && java.util.Objects.equals(this.location, location)
-                    && java.util.Objects.equals(this.attachedRuntimeId, attachedRuntimeId);
+        boolean matches(final String text, final Float scale, final Position3f location, final Position3f rotation,
+                        final Float maxRenderDistance, final Long attachedRuntimeId, final boolean textRotation,
+                        final Integer backgroundColor, final boolean depthTest) {
+            return Objects.equals(this.text, text)
+                    && Objects.equals(this.scale, scale)
+                    && Objects.equals(this.location, location)
+                    && Objects.equals(this.rotation, rotation)
+                    && Objects.equals(this.maxRenderDistance, maxRenderDistance)
+                    && Objects.equals(this.attachedRuntimeId, attachedRuntimeId)
+                    && this.textRotation == textRotation
+                    && Objects.equals(this.backgroundColor, backgroundColor)
+                    && this.depthTest == depthTest;
+        }
+
+        void updateInPlace(final String text, final Float scale, final Position3f location, final Position3f rotation,
+                           final Float maxRenderDistance, final boolean textRotation, final Integer backgroundColor,
+                           final boolean depthTest, final Long expiryTick) {
+            this.text = text;
+            this.scale = scale;
+            this.location = location;
+            this.rotation = rotation;
+            this.maxRenderDistance = maxRenderDistance;
+            this.textRotation = textRotation;
+            this.backgroundColor = backgroundColor;
+            this.depthTest = depthTest;
+            this.expiryTick = expiryTick;
         }
     }
 

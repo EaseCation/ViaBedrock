@@ -11,6 +11,8 @@ package net.raphimc.viabedrock.experimental.storage;
 
 import com.viaversion.viaversion.api.Via;
 import com.viaversion.viaversion.api.ViaManager;
+import com.viaversion.viaversion.api.debug.DebugHandler;
+import com.viaversion.viaversion.exception.CancelException;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.protocol.Protocol;
 import com.viaversion.viaversion.api.protocol.ProtocolManager;
@@ -24,6 +26,7 @@ import com.viaversion.viaversion.connection.UserConnectionImpl;
 import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
 import com.viaversion.viaversion.protocols.v1_21_11to26_1.packet.ClientboundPackets26_1;
 import io.netty.channel.embedded.EmbeddedChannel;
+import net.raphimc.viabedrock.api.modinterface.ViaBedrockUtilityInterface;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.model.entity.PlayerEntity;
@@ -36,6 +39,20 @@ import net.raphimc.viabedrock.protocol.data.enums.java.Relative;
 import net.raphimc.viabedrock.protocol.model.EntityLink;
 import net.raphimc.viabedrock.protocol.model.PlayerAbilities;
 import net.raphimc.viabedrock.protocol.model.Position3f;
+import net.raphimc.viabedrock.protocol.packet.ClientPlayerPackets;
+import net.raphimc.viabedrock.protocol.storage.PacketSyncStorage;
+import com.viaversion.viaversion.protocols.v1_21_11to26_1.packet.ServerboundPackets26_1;
+import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.experimental.ExperimentalFeatures;
+import net.raphimc.viabedrock.experimental.riding.RidingModule;
+import com.viaversion.nbt.tag.CompoundTag;
+import com.viaversion.nbt.tag.IntTag;
+import net.raphimc.viabedrock.protocol.data.generated.java.RegistryKeys;
+import net.raphimc.viabedrock.protocol.storage.ClientSettingsStorage;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
+import net.raphimc.viabedrock.protocol.storage.ChunkTracker;
+import net.raphimc.viabedrock.protocol.data.enums.Dimension;
+import net.raphimc.viabedrock.protocol.storage.ChannelStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 import net.raphimc.viabedrock.protocol.types.entitydata.EntityDataTypesBedrock;
 import org.junit.jupiter.api.BeforeAll;
@@ -59,6 +76,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RidingTrackerTest {
@@ -362,11 +380,12 @@ class RidingTrackerTest {
     void localPlayerCarriesAnAnchoredDisplayAboveTheirFeetAndInitializesInterpolationBeforeMounting() throws Exception {
         try (AnchorFixture fixture = new AnchorFixture()) {
             fixture.clientPlayer.setPosition(new Position3f(12.5F, 65.62F, -4.5F));
-            final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 0.63F, 0F));
+            // Use an offset outside the overhead direct-mount fallback band (y > 0.8) to exercise detached anchor init.
+            final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 1.38F, 0F));
             fixture.link(fixture.clientPlayer, egg);
 
             final PacketWrapper spawn = fixture.last(ClientboundPackets26_1.ADD_ENTITY);
-            assertPacketPosition(spawn, 12.5D, 66.25D, -4.5D);
+            assertPacketPosition(spawn, 12.5D, 67.00D, -4.5D);
             final int anchorId = spawn.get(Types.VAR_INT, 0);
             final PacketWrapper data = fixture.last(ClientboundPackets26_1.SET_ENTITY_DATA);
             assertEquals(anchorId, data.get(Types.VAR_INT, 0));
@@ -377,7 +396,7 @@ class RidingTrackerTest {
             assertEquals(anchorId, relation.get(Types.VAR_INT, 0));
             assertArrayEquals(new int[]{egg.javaId()}, relation.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
             assertTrue(fixture.packets.indexOf(data) < fixture.packets.indexOf(relation));
-            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 12.5D, 66.25D, -4.5D);
+            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 12.5D, 67.00D, -4.5D);
         }
     }
 
@@ -424,16 +443,186 @@ class RidingTrackerTest {
     }
 
     @Test
-    void eggSeatFromNativeCaptureStaysAtTheSameHeightForTheJavaCarrier() throws Exception {
+    void eggSeatMountsDirectlyForLegacyClientFallbackWithoutDetachedAnchor() throws Exception {
         try (AnchorFixture fixture = new AnchorFixture()) {
-            // Native acceptance: feet Y=65, eye/network Y=66.62, seat Y=0.48, egg bottom Y=67.10.
+            // Native capture: feet Y=65, eye/network Y=66.62, overhead seat Y=0.48 (within [0.2, 0.8]).
             fixture.clientPlayer.setPosition(new Position3f(12.5F, 66.62F, -4.5F));
             final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 0.48F, 0F));
             fixture.link(fixture.clientPlayer, egg);
-            assertPacketPosition(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 12.5D, 67.10D, -4.5D);
-            fixture.clientPlayer.setPosition(new Position3f(13.5F, 66.62F, -4.5F));
+
+            assertFalse(fixture.packets.stream().anyMatch(p -> p.getPacketType() == ClientboundPackets26_1.ADD_ENTITY));
+            final PacketWrapper relation = fixture.last(ClientboundPackets26_1.SET_PASSENGERS);
+            assertEquals(fixture.clientPlayer.javaId(), relation.get(Types.VAR_INT, 0));
+            assertArrayEquals(new int[]{egg.javaId()}, relation.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
+
+            // Subsequent movement does not resend SET_PASSENGERS or spawn anchors.
+            fixture.packets.clear();
+            fixture.clientPlayer.setPosition(new Position3f(15.5F, 66.62F, -4.5F));
             fixture.tracker.onEntityMoved(fixture.clientPlayer);
-            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 13.5D, 67.10D, -4.5D);
+            assertTrue(fixture.packets.isEmpty());
+        }
+    }
+
+    @Test
+    void customSeatOffsetCapabilityUsesTrueParentChildRidingAndExactFootRelativeOffset() throws Exception {
+        try (AnchorFixture fixture = new AnchorFixture()) {
+            final ChannelStorage channels = new ChannelStorage();
+            channels.addChannels(List.of(
+                    ViaBedrockUtilityInterface.CONFIRM_CHANNEL,
+                    ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_V1_CAPABILITY));
+            fixture.user.put(channels);
+
+            fixture.clientPlayer.setPosition(new Position3f(12.5F, 66.62F, -4.5F));
+            final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 0.48F, 0F));
+            egg.entityData().put(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION,
+                    new EntityData(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION.getValue(), EntityDataTypesBedrock.BYTE, (byte) 1));
+            egg.entityData().put(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION_DEGREES,
+                    new EntityData(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION_DEGREES.getValue(), EntityDataTypesBedrock.FLOAT, 0F));
+            fixture.link(fixture.clientPlayer, egg);
+
+            assertFalse(fixture.packets.stream().anyMatch(p -> p.getPacketType() == ClientboundPackets26_1.ADD_ENTITY));
+            assertTrue(fixture.tracker.isAnchoredPassenger(egg.uniqueId()));
+
+            // CUSTOM_SEAT_OFFSET must arrive before SET_PASSENGERS and add carrier eyeOffset (1.62) -> 2.10.
+            final PacketWrapper customPayload = fixture.last(ClientboundPackets26_1.CUSTOM_PAYLOAD);
+            final PacketWrapper relation = fixture.last(ClientboundPackets26_1.SET_PASSENGERS);
+            assertTrue(fixture.packets.indexOf(customPayload) < fixture.packets.indexOf(relation));
+            assertEquals(ViaBedrockUtilityInterface.CHANNEL, customPayload.get(Types.STRING, 0));
+            assertEquals(16, customPayload.get(Types.INT, 0));
+            assertEquals((short) ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_SET, customPayload.get(Types.UNSIGNED_BYTE, 0));
+            assertEquals(egg.javaUuid(), customPayload.get(Types.UUID, 0));
+            assertEquals(0F, customPayload.get(Types.FLOAT, 0), 1e-5F);
+            assertEquals(2.10F, customPayload.get(Types.FLOAT, 1), 1e-5F);
+            assertEquals(0F, customPayload.get(Types.FLOAT, 2), 1e-5F);
+            assertTrue(customPayload.get(Types.BOOLEAN, 0));
+            assertEquals(0F, customPayload.get(Types.FLOAT, 3), 1e-5F);
+            assertEquals(fixture.clientPlayer.javaId(), relation.get(Types.VAR_INT, 0));
+            assertArrayEquals(new int[]{egg.javaId()}, relation.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
+
+            // Carrier movement sends zero extra packets (no SET_PASSENGERS, no CUSTOM_SEAT_OFFSET, no anchor sync).
+            fixture.packets.clear();
+            fixture.clientPlayer.setPosition(new Position3f(25.0F, 66.62F, 10.0F));
+            fixture.clientPlayer.setRotation(new Position3f(0F, 90F, 90F));
+            fixture.tracker.onEntityMoved(fixture.clientPlayer);
+            assertTrue(fixture.packets.isEmpty());
+
+            // Non-player carrier (e.g. guard) does NOT add player eye height.
+            final Entity guard = new Entity(fixture.user, BOAT_UNIQUE_ID, 420L, "ec:guard", 2,
+                    UUID.randomUUID(), EntityTypes1_21_11.INTERACTION);
+            guard.setPosition(new Position3f(0F, 64F, 0F));
+            fixture.entities.vehicles.put(guard.uniqueId(), guard);
+            final Entity guardEgg = fixture.addDisplay(85L, 4, new Position3f(0F, 2.05F, 0F));
+            fixture.link(guard, guardEgg);
+            final PacketWrapper guardPayload = fixture.last(ClientboundPackets26_1.CUSTOM_PAYLOAD);
+            assertEquals(2.05F, guardPayload.get(Types.FLOAT, 1), 1e-5F);
+
+            // Unlinking clears custom seat offset on the client and releases ownership.
+            fixture.packets.clear();
+            fixture.tracker.handleLink(new EntityLink(fixture.clientPlayer.uniqueId(), egg.uniqueId(),
+                    LINK_REMOVE, false, false, 0F));
+            assertFalse(fixture.tracker.isAnchoredPassenger(egg.uniqueId()));
+            final PacketWrapper clearPayload = fixture.last(ClientboundPackets26_1.CUSTOM_PAYLOAD);
+            assertEquals((short) ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_CLEAR, clearPayload.get(Types.UNSIGNED_BYTE, 0));
+            assertEquals(egg.javaUuid(), clearPayload.get(Types.UUID, 0));
+        }
+    }
+
+    @Test
+    void ensureAnchorDoesNotResendSetPassengersOnRepeatedCarrierMoves() throws Exception {
+        try (AnchorFixture fixture = new AnchorFixture()) {
+            final Entity carrier = new Entity(fixture.user, BOAT_UNIQUE_ID, 420L, "ec:guard", 2,
+                    UUID.randomUUID(), EntityTypes1_21_11.INTERACTION);
+            carrier.setPosition(new Position3f(10F, 64F, 10F));
+            fixture.entities.vehicles.put(carrier.uniqueId(), carrier);
+            final Entity passenger = fixture.addDisplay(84L, 3, new Position3f(0.5F, 1.5F, 0.5F));
+            fixture.link(carrier, passenger);
+
+            assertEquals(1, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.SET_PASSENGERS).count());
+            fixture.packets.clear();
+
+            for (int step = 1; step <= 5; step++) {
+                carrier.setPosition(new Position3f(10F + step, 64F, 10F));
+                fixture.tracker.onEntityMoved(carrier);
+            }
+            assertEquals(0, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.SET_PASSENGERS).count());
+            assertEquals(5, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.ENTITY_POSITION_SYNC).count());
+        }
+    }
+
+    @Test
+    void localPlayerUpstreamMovePacketsDispatchEntityMovedForCarriedAnchor() throws Exception {
+        final RidingModule ridingModule = new RidingModule();
+        ExperimentalFeatures.registerModule(ridingModule);
+        final Field entitiesField = BedrockMappingData.class.getDeclaredField("bedrockEntities");
+        entitiesField.setAccessible(true);
+        final Object prevBedrockEntities = entitiesField.get(BedrockProtocol.MAPPINGS);
+        entitiesField.set(BedrockProtocol.MAPPINGS, com.google.common.collect.HashBiMap.create());
+        try (AnchorFixture fixture = new AnchorFixture()) {
+            fixture.user.put(new PacketSyncStorage(fixture.user));
+            final CompoundTag registries = new CompoundTag();
+            final CompoundTag dimReg = new CompoundTag();
+            final CompoundTag overworldTag = new CompoundTag();
+            overworldTag.put("min_y", new IntTag(-64));
+            overworldTag.put("height", new IntTag(384));
+            dimReg.put(Dimension.OVERWORLD.getKey(), overworldTag);
+            registries.put(RegistryKeys.DIMENSION_TYPE, dimReg);
+            final CompoundTag biomeReg = new CompoundTag();
+            biomeReg.put("minecraft:plains", new CompoundTag());
+            registries.put(RegistryKeys.WORLDGEN_BIOME, biomeReg);
+            final GameSessionStorage gameSession = new GameSessionStorage(fixture.user) { @Override public CompoundTag getJavaRegistries() { return registries; } };
+            fixture.user.getStoredObjects().put(GameSessionStorage.class, gameSession);
+            fixture.user.put(new ClientSettingsStorage("en_us", 8, 0, true, (short) 0, 1, false, true, 0));
+            fixture.user.getStoredObjects().put(ChunkTracker.class, new ChunkTracker(fixture.user, Dimension.OVERWORLD) {
+                @Override
+                public boolean isInUnloadedChunkSection(final Position3f position) {
+                    return false;
+                }
+            });
+            fixture.clientPlayer.setInitiallySpawned();
+            final BedrockProtocol protocol = new BedrockProtocol();
+            ClientPlayerPackets.register(protocol);
+            fixture.clientPlayer.setPosition(new Position3f(10F, 65.62F, 0F));
+            // Offset outside direct-mount fallback so a detached anchor tracks local player movement.
+            final Entity carried = fixture.addDisplay(84L, 3, new Position3f(0.5F, 1.5F, 0F));
+            fixture.link(fixture.clientPlayer, carried);
+            fixture.packets.clear();
+
+            // Send real MOVE_PLAYER_POS through ClientPlayerPackets handler.
+            final PacketWrapper movePos = new PacketWrapperImpl(ServerboundPackets26_1.MOVE_PLAYER_POS, null, fixture.user);
+            movePos.write(Types.DOUBLE, 14.0D);
+            movePos.write(Types.DOUBLE, 64.0D);
+            movePos.write(Types.DOUBLE, 2.0D);
+            movePos.write(Types.UNSIGNED_BYTE, (short) 1);
+            movePos.resetReader();
+            assertThrows(CancelException.class, () -> protocol.transform(
+                    com.viaversion.viaversion.api.protocol.packet.Direction.SERVERBOUND,
+                    com.viaversion.viaversion.api.protocol.packet.State.PLAY, movePos));
+
+            final PacketWrapper sync = fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC);
+            // Local player feet moved to (14, 64, 2) -> eye=65.62, anchor = (14.5, 67.12, 2.0).
+            assertPacketPosition(sync, 14.5D, 67.12D, 2.0D);
+            // Ensure no redundant SET_PASSENGERS was sent on movement.
+            assertEquals(0, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.SET_PASSENGERS).count());
+
+            // Also verify MOVE_PLAYER_ROT rotates the carried anchor offset around local player.
+            fixture.packets.clear();
+            final PacketWrapper moveRot = new PacketWrapperImpl(ServerboundPackets26_1.MOVE_PLAYER_ROT, null, fixture.user);
+            moveRot.write(Types.FLOAT, 90.0F);
+            moveRot.write(Types.FLOAT, 0.0F);
+            moveRot.write(Types.UNSIGNED_BYTE, (short) 1);
+            moveRot.resetReader();
+            assertThrows(CancelException.class, () -> protocol.transform(
+                    com.viaversion.viaversion.api.protocol.packet.Direction.SERVERBOUND,
+                    com.viaversion.viaversion.api.protocol.packet.State.PLAY, moveRot));
+            final PacketWrapper rotSync = fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC);
+            // yaw=90: local (0.5, 1.5, 0) -> world (0, 1.5, +0.5) => (14.0, 67.12, 2.5).
+            assertPacketPosition(rotSync, 14.0D, 67.12D, 2.5D);
+            assertEquals(0, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.SET_PASSENGERS).count());
+        } finally {
+            final Field modulesField = ExperimentalFeatures.class.getDeclaredField("MODULES");
+            modulesField.setAccessible(true);
+            ((List<?>) modulesField.get(null)).remove(ridingModule);
+            entitiesField.set(BedrockProtocol.MAPPINGS, prevBedrockEntities);
         }
     }
 
@@ -537,6 +726,10 @@ class RidingTrackerTest {
                     ViaManager.class.getClassLoader(), new Class[]{ViaManager.class}, (proxy, method, args) -> {
                         if (method.getName().equals("getProtocolManager")) {
                             return protocolManager;
+                        }
+                        if (method.getName().equals("debugHandler")) {
+                            return Proxy.newProxyInstance(
+                                    DebugHandler.class.getClassLoader(), new Class[]{DebugHandler.class}, (dp, dm, da) -> false);
                         }
                         throw new UnsupportedOperationException(method.getName());
                     });

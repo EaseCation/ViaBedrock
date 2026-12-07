@@ -38,6 +38,7 @@ import net.raphimc.viabedrock.api.util.InstantBreakBlocks;
 import net.raphimc.viabedrock.api.util.MathUtil;
 import net.raphimc.viabedrock.api.util.PacketFactory;
 import net.raphimc.viabedrock.experimental.ExperimentalFeatures;
+import net.raphimc.viabedrock.experimental.storage.RidingTracker;
 import net.raphimc.viabedrock.experimental.custommapping.CustomMappingSyncStorage;
 import net.raphimc.viabedrock.experimental.inventory.ItemUseHandContext;
 import net.raphimc.viabedrock.experimental.model.PlayerAuthInputContext;
@@ -536,26 +537,38 @@ public class ClientPlayerPackets {
         protocol.registerServerbound(ServerboundPackets26_1.MOVE_PLAYER_STATUS_ONLY, null, wrapper -> {
             wrapper.cancel();
             final ClientPlayerEntity clientPlayer = wrapper.user().get(EntityTracker.class).getClientPlayer();
+            final Position3f prevPos = clientPlayer.position();
+            final Position3f prevRot = clientPlayer.rotation();
             clientPlayer.updatePlayerPosition(wrapper.read(Types.UNSIGNED_BYTE));
             wrapper.user().get(PacketSyncStorage.class).recordJavaMovementFrame();
+            notifyLocalPlayerMovedIfCarryingPassengers(wrapper.user(), clientPlayer, prevPos, prevRot);
         });
         protocol.registerServerbound(ServerboundPackets26_1.MOVE_PLAYER_POS, null, wrapper -> {
             wrapper.cancel();
             final ClientPlayerEntity clientPlayer = wrapper.user().get(EntityTracker.class).getClientPlayer();
+            final Position3f prevPos = clientPlayer.position();
+            final Position3f prevRot = clientPlayer.rotation();
             clientPlayer.updatePlayerPosition(wrapper.read(Types.DOUBLE), wrapper.read(Types.DOUBLE), wrapper.read(Types.DOUBLE), wrapper.read(Types.UNSIGNED_BYTE));
             wrapper.user().get(PacketSyncStorage.class).recordJavaMovementFrame();
+            notifyLocalPlayerMovedIfCarryingPassengers(wrapper.user(), clientPlayer, prevPos, prevRot);
         });
         protocol.registerServerbound(ServerboundPackets26_1.MOVE_PLAYER_POS_ROT, null, wrapper -> {
             wrapper.cancel();
             final ClientPlayerEntity clientPlayer = wrapper.user().get(EntityTracker.class).getClientPlayer();
+            final Position3f prevPos = clientPlayer.position();
+            final Position3f prevRot = clientPlayer.rotation();
             clientPlayer.updatePlayerPosition(wrapper.read(Types.DOUBLE), wrapper.read(Types.DOUBLE), wrapper.read(Types.DOUBLE), MathUtil.wrapDegrees(wrapper.read(Types.FLOAT)), wrapper.read(Types.FLOAT), wrapper.read(Types.UNSIGNED_BYTE));
             wrapper.user().get(PacketSyncStorage.class).recordJavaMovementFrame();
+            notifyLocalPlayerMovedIfCarryingPassengers(wrapper.user(), clientPlayer, prevPos, prevRot);
         });
         protocol.registerServerbound(ServerboundPackets26_1.MOVE_PLAYER_ROT, null, wrapper -> {
             wrapper.cancel();
             final ClientPlayerEntity clientPlayer = wrapper.user().get(EntityTracker.class).getClientPlayer();
+            final Position3f prevPos = clientPlayer.position();
+            final Position3f prevRot = clientPlayer.rotation();
             clientPlayer.updatePlayerPosition(MathUtil.wrapDegrees(wrapper.read(Types.FLOAT)), wrapper.read(Types.FLOAT), wrapper.read(Types.UNSIGNED_BYTE));
             wrapper.user().get(PacketSyncStorage.class).recordJavaMovementFrame();
+            notifyLocalPlayerMovedIfCarryingPassengers(wrapper.user(), clientPlayer, prevPos, prevRot);
         });
         protocol.registerServerbound(ServerboundPackets26_1.ACCEPT_TELEPORTATION, null, wrapper -> {
             wrapper.cancel();
@@ -808,5 +821,16 @@ public class ClientPlayerPackets {
             case START_FALL_FLYING -> PlayerAuthInputPacket_InputData.StartGliding;
             default -> throw new IllegalStateException("Unhandled PlayerCommandAction: " + action);
         };
+    }
+
+    static void notifyLocalPlayerMovedIfCarryingPassengers(final UserConnection user, final ClientPlayerEntity clientPlayer,
+                                                           final Position3f previousPosition, final Position3f previousRotation) {
+        if (previousPosition.equals(clientPlayer.position()) && previousRotation.equals(clientPlayer.rotation())) {
+            return;
+        }
+        final RidingTracker ridingTracker = user.get(RidingTracker.class);
+        if (ridingTracker != null && ridingTracker.hasPassengers(clientPlayer.uniqueId())) {
+            ExperimentalFeatures.dispatchEntityMoved(user, clientPlayer);
+        }
     }
 }

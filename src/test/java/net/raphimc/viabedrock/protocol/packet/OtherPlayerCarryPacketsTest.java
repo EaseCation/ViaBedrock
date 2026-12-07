@@ -17,6 +17,7 @@ import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectOpenHashMap;
 import com.viaversion.viaversion.protocol.packet.PacketWrapperImpl;
 import com.viaversion.viaversion.protocols.v1_21_11to26_1.packet.ClientboundPackets26_1;
 import io.netty.channel.embedded.EmbeddedChannel;
+import net.raphimc.viabedrock.api.modinterface.ViaBedrockUtilityInterface;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.experimental.ExperimentalFeatures;
@@ -53,17 +54,17 @@ class OtherPlayerCarryPacketsTest {
     void nativeEggSeatHasTheSameHeightAfterRemoteSpawnWalkingAndTurning() throws Exception {
         try (Fixture fixture = new Fixture()) {
             // Nukkit ADD_PLAYER supplies feet Y=65; MOVE_PLAYER supplies eye Y=66.62.
-            // Native capture places this seat at egg-bottom Y=67.10 for a raw seat offset of 0.48.
+            // With a horizontal offset (x=0.5) outside the overhead direct-mount band, the detached anchor stays at Y=67.10.
             final Entity carrier = fixture.spawnRemote(new Position3f(12.5F, 65F, -4.5F));
-            final Entity egg = fixture.egg();
+            final Entity egg = fixture.egg(new Position3f(0.5F, 0.48F, 0F));
             fixture.riding.handleLink(new EntityLink(carrier.uniqueId(), egg.uniqueId(), (byte) 1, false, false, 0F));
             final int anchorId = fixture.last(ClientboundPackets26_1.ADD_ENTITY).get(Types.VAR_INT, 0);
-            position(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 12.5, 67.10, -4.5);
+            position(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 13.0, 67.10, -4.5);
             fixture.packets.clear();
 
             fixture.move(carrier.runtimeId(), new Position3f(13.5F, 66.62F, -4.5F), new Position3f(0F, 90F, 90F), (byte) 0);
             final PacketWrapper movedAnchor = fixture.anchorMove(anchorId);
-            position(movedAnchor, 13.5, 67.10, -4.5);
+            position(movedAnchor, 13.5, 67.10, -4.0);
             assertEquals(90F, movedAnchor.get(Types.FLOAT, 0));
             assertFalse(fixture.packets.stream().anyMatch(p -> p.getPacketType() == ClientboundPackets26_1.ADD_ENTITY));
         }
@@ -73,14 +74,38 @@ class OtherPlayerCarryPacketsTest {
     void localServerTeleportCarriesTheEggAtTheNativeSeatHeight() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.move(fixture.client.runtimeId(), new Position3f(12.5F, 66.62F, -4.5F), Position3f.ZERO, (byte) 2);
-            final Entity egg = fixture.egg();
+            final Entity egg = fixture.egg(new Position3f(0.5F, 0.48F, 0F));
             fixture.riding.handleLink(new EntityLink(fixture.client.uniqueId(), egg.uniqueId(), (byte) 1, false, false, 0F));
             final int anchorId = fixture.last(ClientboundPackets26_1.ADD_ENTITY).get(Types.VAR_INT, 0);
-            position(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 12.5, 67.10, -4.5);
+            position(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 13.0, 67.10, -4.5);
             fixture.packets.clear();
 
             fixture.move(fixture.client.runtimeId(), new Position3f(14.5F, 66.62F, -4.5F), new Position3f(0F, 180F, 180F), (byte) 2);
-            position(fixture.anchorMove(anchorId), 14.5, 67.10, -4.5);
+            position(fixture.anchorMove(anchorId), 14.0, 67.10, -4.5);
+        }
+    }
+
+    @Test
+    void overheadEggMountsDirectlyWithVbuCustomSeatOffsetAtNativeHeight() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            final ChannelStorage channels = new ChannelStorage();
+            channels.addChannels(List.of(
+                    ViaBedrockUtilityInterface.CONFIRM_CHANNEL,
+                    ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_V1_CAPABILITY));
+            fixture.user.put(channels);
+
+            final Entity carrier = fixture.spawnRemote(new Position3f(12.5F, 65F, -4.5F));
+            fixture.packets.clear();
+            final Entity egg = fixture.egg(new Position3f(0F, 0.48F, 0F));
+            fixture.riding.handleLink(new EntityLink(carrier.uniqueId(), egg.uniqueId(), (byte) 1, false, false, 0F));
+
+            assertFalse(fixture.packets.stream().anyMatch(p -> p.getPacketType() == ClientboundPackets26_1.ADD_ENTITY));
+            final PacketWrapper custom = fixture.last(ClientboundPackets26_1.CUSTOM_PAYLOAD);
+            // Foot-relative offset = 0.48 + 1.62 = 2.10 -> feet Y=65 + 2.10 = 67.10.
+            assertEquals(2.10F, custom.get(Types.FLOAT, 1), 1e-5F);
+            final PacketWrapper passengers = fixture.last(ClientboundPackets26_1.SET_PASSENGERS);
+            assertEquals(carrier.javaId(), passengers.get(Types.VAR_INT, 0));
+            assertArrayEquals(new int[]{egg.javaId()}, passengers.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
         }
     }
 
@@ -205,9 +230,9 @@ class OtherPlayerCarryPacketsTest {
             if (!packet.isCancelled()) packets.add(packet);
         }
 
-        Entity egg() {
+        Entity egg(Position3f seatOffset) {
             Entity egg = new Entity(user, 84L, 840L, "ec:egg", entities.getNextJavaEntityId(), UUID.randomUUID(), EntityTypes1_21_11.INTERACTION);
-            egg.entityData().put(ActorDataIDs.RESERVED_056, new EntityData(56, EntityDataTypesBedrock.POSITION_3F, new Position3f(0F, 0.48F, 0F)));
+            egg.entityData().put(ActorDataIDs.RESERVED_056, new EntityData(56, EntityDataTypesBedrock.POSITION_3F, seatOffset));
             entities.addEntity(egg);
             return egg;
         }
