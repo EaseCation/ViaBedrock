@@ -36,6 +36,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ViaBedrockUtilityInterfaceTest {
 
@@ -173,4 +174,57 @@ public class ViaBedrockUtilityInterfaceTest {
         assertEquals(ViaBedrockUtilityInterface.MAX_PAYLOAD_SIZE, firstPayloadSize);
     }
 
+
+    @Test
+    void writesCustomSeatOffsetSetAndClearPayloadsWithExpectedWireFormat() throws Exception {
+        final PacketWrapper setPacket = packet();
+        ViaBedrockUtilityInterface.writeCustomSeatOffset(setPacket, PLAYER_UUID, 0.25F, 2.05F, -0.5F, true, 180.0F);
+        final ByteBuf setBuf = serialize(setPacket);
+        try {
+            assertEquals(ViaBedrockUtilityInterface.CHANNEL, Types.STRING.read(setBuf));
+            assertEquals(16, setBuf.readInt());
+            assertEquals(ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_SET, setBuf.readUnsignedByte());
+            assertEquals(PLAYER_UUID, Types.UUID.read(setBuf));
+            assertEquals(0.25F, setBuf.readFloat());
+            assertEquals(2.05F, setBuf.readFloat());
+            assertEquals(-0.5F, setBuf.readFloat());
+            assertTrue(setBuf.readBoolean());
+            assertEquals(180.0F, setBuf.readFloat());
+            assertFalse(setBuf.isReadable());
+        } finally {
+            setBuf.release();
+        }
+
+        final PacketWrapper clearPacket = packet();
+        ViaBedrockUtilityInterface.writeClearCustomSeatOffset(clearPacket, PLAYER_UUID);
+        final ByteBuf clearBuf = serialize(clearPacket);
+        try {
+            assertEquals(ViaBedrockUtilityInterface.CHANNEL, Types.STRING.read(clearBuf));
+            assertEquals(16, clearBuf.readInt());
+            assertEquals(ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_CLEAR, clearBuf.readUnsignedByte());
+            assertEquals(PLAYER_UUID, Types.UUID.read(clearBuf));
+            assertFalse(clearBuf.isReadable());
+        } finally {
+            clearBuf.release();
+        }
+    }
+
+    @Test
+    void gatesCustomSeatOffsetCapabilityAndRejectsNonFiniteComponents() {
+        assertFalse(ViaBedrockUtilityInterface.supportsCustomSeatOffset(this.user));
+        assertFalse(ViaBedrockUtilityInterface.sendCustomSeatOffset(this.user, PLAYER_UUID, 0F, 2.05F, 0F, true, 0F));
+        assertFalse(ViaBedrockUtilityInterface.clearCustomSeatOffset(this.user, PLAYER_UUID));
+
+        final ChannelStorage channels = new ChannelStorage();
+        channels.addChannels(List.of(
+                ViaBedrockUtilityInterface.CONFIRM_CHANNEL,
+                ViaBedrockUtilityInterface.CUSTOM_SEAT_OFFSET_V1_CAPABILITY));
+        this.user.put(channels);
+        assertTrue(ViaBedrockUtilityInterface.supportsCustomSeatOffset(this.user));
+
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeCustomSeatOffset(packet(), PLAYER_UUID, Float.NaN, 2.05F, 0F, true, 0F));
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeCustomSeatOffset(packet(), null, 0F, 2.05F, 0F, true, 0F));
+    }
 }

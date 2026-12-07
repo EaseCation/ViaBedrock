@@ -21,11 +21,14 @@ import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
 import com.viaversion.viaversion.api.minecraft.entities.EntityTypes1_21_11;
 import com.viaversion.viaversion.api.minecraft.entitydata.EntityData;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectOpenHashMap;
 import com.viaversion.viaversion.libs.fastutil.ints.IntArrayList;
 import com.viaversion.viaversion.libs.fastutil.longs.Long2ObjectMap;
 import com.viaversion.viaversion.libs.fastutil.longs.Long2ObjectOpenHashMap;
 import com.viaversion.viaversion.libs.fastutil.longs.LongArrayList;
 import com.viaversion.viaversion.libs.fastutil.longs.LongList;
+import net.raphimc.viabedrock.api.modinterface.ViaBedrockUtilityInterface;
 import net.raphimc.viabedrock.api.model.entity.ClientPlayerEntity;
 import net.raphimc.viabedrock.api.model.entity.Entity;
 import net.raphimc.viabedrock.api.model.entity.PlayerEntity;
@@ -40,6 +43,9 @@ import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.EnumSet;
 import java.util.Set;
 import java.util.UUID;
@@ -52,9 +58,12 @@ public class RidingTracker extends StoredObject {
     private static final ActorDataIDs SEAT_OFFSET_DATA = ActorDataIDs.RESERVED_056; // Synapse SEAT_OFFSET = 56
     private static final float JAVA_PLAYER_VEHICLE_ATTACHMENT_Y = 0.6F; // PlayerEntity.VEHICLE_ATTACHMENT_POS
     private static final int PENDING_DISMOUNT_TICKS = 10;
+    private static final int[] EMPTY_PASSENGERS = new int[0];
 
     private final Long2ObjectMap<LongList> vehiclePassengers = new Long2ObjectOpenHashMap<>();
     private final Long2ObjectMap<AnchorState> anchorsByPassenger = new Long2ObjectOpenHashMap<>();
+    private final Long2ObjectMap<CustomSeatOffsetState> sentCustomSeatOffsets = new Long2ObjectOpenHashMap<>();
+    private final Int2ObjectMap<int[]> sentDirectPassengers = new Int2ObjectOpenHashMap<>();
     private final Long2ObjectMap<Position3f> seatOffsets = new Long2ObjectOpenHashMap<>();
     private Long localVehicleUniqueId;
     private boolean ridingShiftDown;
@@ -67,10 +76,15 @@ public class RidingTracker extends StoredObject {
         super(user);
     }
 
-    /** 已生成挂点的乘客由挂点决定位置，不能再接受独立的世界坐标更新。 */
+    /** 已生成挂点或由 VBU 自定义偏移挂载的乘客由挂载关系决定位置，不能再接受独立的世界坐标更新。 */
     public boolean isAnchoredPassenger(final long uniqueId) {
         final AnchorState anchor = this.anchorsByPassenger.get(uniqueId);
-        return anchor != null && anchor.spawned;
+        return (anchor != null && anchor.spawned) || this.sentCustomSeatOffsets.containsKey(uniqueId);
+    }
+
+    public boolean hasPassengers(final long vehicleUniqueId) {
+        final LongList passengers = this.vehiclePassengers.get(vehicleUniqueId);
+        return passengers != null && !passengers.isEmpty();
     }
 
     public Entity localVehicle() {
@@ -126,6 +140,8 @@ public class RidingTracker extends StoredObject {
         this.clearLocalRiding();
         this.vehiclePassengers.clear();
         this.anchorsByPassenger.clear();
+        this.sentCustomSeatOffsets.clear();
+        this.sentDirectPassengers.clear();
         this.seatOffsets.clear();
         final JavaPassengerTracker passengerTracker = this.user().get(JavaPassengerTracker.class);
         if (passengerTracker != null) {
@@ -229,6 +245,9 @@ public class RidingTracker extends StoredObject {
             // A server vehicle update establishes the current ride position after a correction.
             this.serverPlayerPosition = null;
         }
+        if (!this.hasPassengers(entity.uniqueId())) {
+            return;
+        }
         this.refreshVehicle(entity.uniqueId());
     }
 
@@ -238,14 +257,18 @@ public class RidingTracker extends StoredObject {
         final LongList passengers = this.vehiclePassengers.remove(entity.uniqueId());
         if (passengers != null) {
             for (int i = 0; i < passengers.size(); i++) {
-                this.removeAnchor(passengers.getLong(i));
+                final long passengerUniqueId = passengers.getLong(i);
+                this.removeAnchor(passengerUniqueId);
+                this.clearCustomSeatOffset(passengerUniqueId);
             }
+            this.sentDirectPassengers.remove(entity.javaId());
             if (passengerTracker != null) {
                 passengerTracker.clearVehicle(entity.javaId());
             }
         }
 
         this.removeAnchor(entity.uniqueId());
+        this.clearCustomSeatOffset(entity.uniqueId());
         this.seatOffsets.remove(entity.uniqueId());
 
         final LongList changedVehicles = new LongArrayList();
@@ -276,6 +299,7 @@ public class RidingTracker extends StoredObject {
             }
         }
         this.removeAnchor(passengerUniqueId);
+        this.clearCustomSeatOffset(passengerUniqueId);
         this.refreshVehicle(vehicleUniqueId);
     }
 
@@ -293,30 +317,98 @@ public class RidingTracker extends StoredObject {
 
         final LongList passengerUids = this.vehiclePassengers.get(vehicleUniqueId);
         if (passengerUids == null || passengerUids.isEmpty()) {
-            passengerTracker.setBedrockPassengers(vehicle.javaId());
+            this.sendDirectPassengersIfChanged(passengerTracker, vehicle.javaId(), EMPTY_PASSENGERS);
             return;
         }
 
         final boolean usesVanillaRiding = usesVanillaRiding(vehicle.javaType());
+        final boolean usesCustomSeatOffset = !usesVanillaRiding
+                && ViaBedrockUtilityInterface.supportsCustomSeatOffset(this.user());
         final IntArrayList directPassengerJavaIds = new IntArrayList(passengerUids.size());
+        final List<Entity> directFallbackPassengers = new ArrayList<>();
+        final List<Entity> anchoredPassengers = new ArrayList<>();
+
         for (int i = 0; i < passengerUids.size(); i++) {
             final long passengerUniqueId = passengerUids.getLong(i);
             final Entity passenger = entityTracker.getEntityByUid(passengerUniqueId);
-            if (passenger != null && (usesVanillaRiding || this.canRideDirectly(vehicle, passenger))) {
+            if (passenger == null) {
+                continue;
+            }
+            if (usesVanillaRiding) {
                 this.removeAnchor(passengerUniqueId);
+                this.clearCustomSeatOffset(passengerUniqueId);
                 directPassengerJavaIds.add(passenger.javaId());
+            } else if (usesCustomSeatOffset) {
+                this.removeAnchor(passengerUniqueId);
+                // Send CUSTOM_SEAT_OFFSET before SET_PASSENGERS so startRiding positions the passenger immediately.
+                this.syncCustomSeatOffset(vehicle, passenger);
+                directPassengerJavaIds.add(passenger.javaId());
+            } else if (this.canRideDirectly(vehicle, passenger)) {
+                this.removeAnchor(passengerUniqueId);
+                this.clearCustomSeatOffset(passengerUniqueId);
+                directPassengerJavaIds.add(passenger.javaId());
+                directFallbackPassengers.add(passenger);
+            } else {
+                this.clearCustomSeatOffset(passengerUniqueId);
+                anchoredPassengers.add(passenger);
             }
         }
-        passengerTracker.setBedrockPassengers(vehicle.javaId(), directPassengerJavaIds.toIntArray());
+
+        this.sendDirectPassengersIfChanged(passengerTracker, vehicle.javaId(), directPassengerJavaIds.toIntArray());
         if (usesVanillaRiding) {
             return;
         }
 
-        for (int i = 0; i < passengerUids.size(); i++) {
-            final Entity passenger = entityTracker.getEntityByUid(passengerUids.getLong(i));
-            if (passenger != null && !this.canRideDirectly(vehicle, passenger)) {
-                this.ensureAnchor(vehicle, passenger);
+        for (final Entity passenger : directFallbackPassengers) {
+            this.updateLockedPassengerRotation(vehicle, passenger);
+        }
+        for (final Entity passenger : anchoredPassengers) {
+            this.ensureAnchor(vehicle, passenger);
+        }
+    }
+
+    private void sendDirectPassengersIfChanged(final JavaPassengerTracker passengerTracker, final int vehicleJavaId,
+                                               final int[] directPassengerJavaIds) {
+        final int[] previous = this.sentDirectPassengers.get(vehicleJavaId);
+        if (directPassengerJavaIds.length == 0) {
+            if (previous == null) {
+                return;
             }
+            this.sentDirectPassengers.remove(vehicleJavaId);
+            passengerTracker.setBedrockPassengers(vehicleJavaId);
+            return;
+        }
+        if (previous != null && Arrays.equals(previous, directPassengerJavaIds)) {
+            return;
+        }
+        this.sentDirectPassengers.put(vehicleJavaId, directPassengerJavaIds.clone());
+        passengerTracker.setBedrockPassengers(vehicleJavaId, directPassengerJavaIds);
+    }
+
+    private void syncCustomSeatOffset(final Entity vehicle, final Entity passenger) {
+        final Position3f rawOffset = this.rawSeatOffset(passenger);
+        final float carrierEyeY = vehicle instanceof PlayerEntity ? vehicle.eyeOffset() : 0F;
+        final float passengerEyeY = passenger instanceof PlayerEntity ? passenger.eyeOffset() : 0F;
+        final float offsetX = rawOffset.x();
+        final float offsetY = rawOffset.y() + carrierEyeY - passengerEyeY;
+        final float offsetZ = rawOffset.z();
+        final boolean lockRotation = this.isLockedPassengerRotation(passenger);
+        final float rotationOffsetDegrees = lockRotation ? this.seatRotationOffsetDegrees(passenger) : 0F;
+        final CustomSeatOffsetState desired = new CustomSeatOffsetState(
+                passenger.javaUuid(), offsetX, offsetY, offsetZ, lockRotation, rotationOffsetDegrees);
+        final CustomSeatOffsetState previous = this.sentCustomSeatOffsets.get(passenger.uniqueId());
+        if (desired.equals(previous)) {
+            return;
+        }
+        this.sentCustomSeatOffsets.put(passenger.uniqueId(), desired);
+        ViaBedrockUtilityInterface.sendCustomSeatOffset(
+                this.user(), passenger.javaUuid(), offsetX, offsetY, offsetZ, lockRotation, rotationOffsetDegrees);
+    }
+
+    private void clearCustomSeatOffset(final long passengerUniqueId) {
+        final CustomSeatOffsetState previous = this.sentCustomSeatOffsets.remove(passengerUniqueId);
+        if (previous != null) {
+            ViaBedrockUtilityInterface.clearCustomSeatOffset(this.user(), previous.passengerUuid());
         }
     }
 
@@ -346,27 +438,38 @@ public class RidingTracker extends StoredObject {
             RidingAnchorHelper.spawn(this.user(), anchor.javaId, anchor.uuid, position);
             anchor.spawned = true;
         }
-        passengerTracker.setBedrockPassengers(anchor.javaId, passenger.javaId());
+        if (anchor.attachedPassengerJavaId != passenger.javaId()) {
+            anchor.attachedPassengerJavaId = passenger.javaId();
+            passengerTracker.setBedrockPassengers(anchor.javaId, passenger.javaId());
+        }
         // Force the client to recalculate the passenger position after the relation and zero-height anchor data arrive.
         RidingAnchorHelper.move(this.user(), anchor.javaId, position, vehicle.rotation(), vehicle.isOnGround());
         this.updateLockedPassengerRotation(vehicle, passenger);
     }
 
-    private void updateLockedPassengerRotation(final Entity vehicle, final Entity passenger) {
+    private boolean isLockedPassengerRotation(final Entity passenger) {
         final EntityData lockData = passenger.entityData().get(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION);
         final EntityData degreesData = passenger.entityData().get(ActorDataIDs.SEAT_LOCK_PASSENGER_ROTATION_DEGREES);
-        if (lockData == null || !(lockData.getValue() instanceof Number lock) || lock.intValue() == 0
-                || degreesData == null || !(degreesData.getValue() instanceof Number degrees) || degrees.floatValue() != 0F) {
-            return;
-        }
+        return lockData != null && lockData.getValue() instanceof Number lock && lock.intValue() != 0
+                && degreesData != null && degreesData.getValue() instanceof Number degrees && degrees.floatValue() == 0F;
+    }
 
-        float yaw = vehicle.rotation().y();
+    private float seatRotationOffsetDegrees(final Entity passenger) {
         final EntityData offsetData = passenger.entityData().get(ActorDataIDs.SEAT_ROTATION_OFFSET);
         final EntityData offsetDegreesData = passenger.entityData().get(ActorDataIDs.SEAT_ROTATION_OFFSET_DEGREES);
         if (offsetData != null && offsetData.getValue() instanceof Number offset && offset.intValue() != 0
                 && offsetDegreesData != null && offsetDegreesData.getValue() instanceof Number offsetDegrees) {
-            yaw += offsetDegrees.floatValue();
+            return offsetDegrees.floatValue();
         }
+        return 0F;
+    }
+
+    private void updateLockedPassengerRotation(final Entity vehicle, final Entity passenger) {
+        if (!this.isLockedPassengerRotation(passenger)) {
+            return;
+        }
+
+        final float yaw = vehicle.rotation().y() + this.seatRotationOffsetDegrees(passenger);
         if (passenger.rotation().y() == yaw) {
             return;
         }
@@ -644,12 +747,23 @@ public class RidingTracker extends StoredObject {
         final UUID uuid;
         long vehicleUniqueId;
         boolean spawned;
+        int attachedPassengerJavaId = -1;
 
         AnchorState(final int javaId, final UUID uuid, final long vehicleUniqueId) {
             this.javaId = javaId;
             this.uuid = uuid;
             this.vehicleUniqueId = vehicleUniqueId;
         }
+    }
+
+    private record CustomSeatOffsetState(
+            UUID passengerUuid,
+            float offsetX,
+            float offsetY,
+            float offsetZ,
+            boolean lockRotation,
+            float rotationOffsetDegrees
+    ) {
     }
 
     enum LocalRidingMode {

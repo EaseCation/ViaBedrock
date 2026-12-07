@@ -73,6 +73,7 @@ public class MultilineNametagTracker extends StoredObject {
     private static final float PASSENGER_OFFSET = 0.0625f;
     private static final double SNEAKING_NAMETAG_DISTANCE_SQUARED = 32D * 32D;
     private static final String PASSENGER_SOURCE = "multiline-nametag";
+    static final int FULL_BRIGHT_OVERRIDE = (15 << 4) | (15 << 20); // Brightness.FULL_BRIGHT.pack()
 
     private final Map<Long, NametagDisplayInfo> displays = new HashMap<>();
     // Reverse mapping: host entity Java ID → entity uniqueId
@@ -383,6 +384,12 @@ public class MultilineNametagTracker extends StoredObject {
                 textDisplayIndex(EntityDataFields.BILLBOARD_RENDER_CONSTRAINTS),
                 VersionedTypes.V26_1.entityDataTypes().byteType,
                 (byte) 3));
+
+        // BRIGHTNESS_OVERRIDE — keep multiline nametags full-bright under roofs/shadows, matching Bedrock nametags
+        displayData.add(new EntityData(
+                textDisplayIndex(EntityDataFields.BRIGHTNESS_OVERRIDE),
+                VersionedTypes.V26_1.entityDataTypes().varIntType,
+                FULL_BRIGHT_OVERRIDE));
 
         // TRANSLATION — small vertical offset from passenger attachment point to nametag height.
         // Formula: 0.0625 * scale + 0.25 (derived from: desiredY - passengerAttachmentY)

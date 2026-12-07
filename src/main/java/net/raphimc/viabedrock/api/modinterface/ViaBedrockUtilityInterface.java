@@ -56,6 +56,9 @@ public class ViaBedrockUtilityInterface {
     public static final int INPUT_LOCKS_V3_FLAGS = 6 | (1 << 6) | (1 << 8);
     public static final String CUSTOM_ENTITY_MOTION_V1_CAPABILITY = "viabedrockutility:custom_entity_motion_v1";
     public static final String WITHER_SKULL_MOTION_V1_CAPABILITY = "viabedrockutility:wither_skull_motion_v1";
+    public static final String CUSTOM_SEAT_OFFSET_V1_CAPABILITY = "viabedrockutility:custom_seat_offset_v1";
+    public static final int CUSTOM_SEAT_OFFSET_CLEAR = 0;
+    public static final int CUSTOM_SEAT_OFFSET_SET = 1;
     public static final String CUSTOM_SPECTATOR_PROPERTY = "easecation:custom_spectator";
     /** Client capability: unmapped Bedrock particle effects can use anchor-aware V2 requests. */
     public static final String PARTICLE_RUNTIME_V2_CAPABILITY = "viabedrockutility:particle_runtime_v2";
@@ -262,7 +265,7 @@ public class ViaBedrockUtilityInterface {
         CAPE, SKIN_INFORMATION, SKIN_DATA,
         SKIN_ANIMATION_INFO, SKIN_ANIMATION_DATA,
         SPAWN_PARTICLE, SPAWN_PARTICLE_V2,
-        PLAYER_VISUAL_STATE, PLAYER_ANIMATE, INPUT_LOCKS, CUSTOM_ENTITY_MOTION, INPUT_LOCKS_V2, INPUT_LOCKS_V3
+        PLAYER_VISUAL_STATE, PLAYER_ANIMATE, INPUT_LOCKS, CUSTOM_ENTITY_MOTION, INPUT_LOCKS_V2, INPUT_LOCKS_V3, CUSTOM_SEAT_OFFSET
     }
 
     /** 确认新代理能区分普通移动与瞬移，旧代理不会误启用客户端插值。 */
@@ -328,6 +331,65 @@ public class ViaBedrockUtilityInterface {
         final ChannelStorage channels = user.get(ChannelStorage.class);
         return channels != null && channels.hasChannel(CONFIRM_CHANNEL)
                 && channels.hasChannel(WITHER_SKULL_MOTION_V1_CAPABILITY);
+    }
+
+    public static boolean supportsCustomSeatOffset(final UserConnection user) {
+        final ChannelStorage channels = user.get(ChannelStorage.class);
+        return channels != null && channels.hasChannel(CONFIRM_CHANNEL)
+                && channels.hasChannel(CUSTOM_SEAT_OFFSET_V1_CAPABILITY);
+    }
+
+    public static boolean sendCustomSeatOffset(final UserConnection user, final UUID passengerUuid,
+                                               final float offsetX, final float offsetY, final float offsetZ,
+                                               final boolean lockRotation, final float rotationOffsetDegrees) {
+        if (!supportsCustomSeatOffset(user)) {
+            return false;
+        }
+        final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+        writeCustomSeatOffset(pluginMessage, passengerUuid, offsetX, offsetY, offsetZ, lockRotation, rotationOffsetDegrees);
+        pluginMessage.send(BedrockProtocol.class);
+        return true;
+    }
+
+    static void writeCustomSeatOffset(final PacketWrapper pluginMessage, final UUID passengerUuid,
+                                      final float offsetX, final float offsetY, final float offsetZ,
+                                      final boolean lockRotation, final float rotationOffsetDegrees) {
+        if (passengerUuid == null) {
+            throw new IllegalArgumentException("Custom seat offset passenger UUID cannot be null");
+        }
+        if (!Float.isFinite(offsetX) || !Float.isFinite(offsetY) || !Float.isFinite(offsetZ)
+                || !Float.isFinite(rotationOffsetDegrees)) {
+            throw new IllegalArgumentException("Custom seat offset contains a non-finite component");
+        }
+        pluginMessage.write(Types.STRING, CHANNEL);
+        pluginMessage.write(Types.INT, PayloadType.CUSTOM_SEAT_OFFSET.ordinal());
+        pluginMessage.write(Types.UNSIGNED_BYTE, (short) CUSTOM_SEAT_OFFSET_SET);
+        pluginMessage.write(Types.UUID, passengerUuid);
+        pluginMessage.write(Types.FLOAT, offsetX);
+        pluginMessage.write(Types.FLOAT, offsetY);
+        pluginMessage.write(Types.FLOAT, offsetZ);
+        pluginMessage.write(Types.BOOLEAN, lockRotation);
+        pluginMessage.write(Types.FLOAT, rotationOffsetDegrees);
+    }
+
+    public static boolean clearCustomSeatOffset(final UserConnection user, final UUID passengerUuid) {
+        if (!supportsCustomSeatOffset(user)) {
+            return false;
+        }
+        final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+        writeClearCustomSeatOffset(pluginMessage, passengerUuid);
+        pluginMessage.send(BedrockProtocol.class);
+        return true;
+    }
+
+    static void writeClearCustomSeatOffset(final PacketWrapper pluginMessage, final UUID passengerUuid) {
+        if (passengerUuid == null) {
+            throw new IllegalArgumentException("Custom seat offset passenger UUID cannot be null");
+        }
+        pluginMessage.write(Types.STRING, CHANNEL);
+        pluginMessage.write(Types.INT, PayloadType.CUSTOM_SEAT_OFFSET.ordinal());
+        pluginMessage.write(Types.UNSIGNED_BYTE, (short) CUSTOM_SEAT_OFFSET_CLEAR);
+        pluginMessage.write(Types.UUID, passengerUuid);
     }
 
     public static boolean sendInputLocks(final UserConnection user, final int flags, final boolean immobile) {
