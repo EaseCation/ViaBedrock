@@ -58,9 +58,6 @@ public class RidingTracker extends StoredObject {
     private static final ActorDataIDs SEAT_OFFSET_DATA = ActorDataIDs.RESERVED_056; // Synapse SEAT_OFFSET = 56
     private static final float JAVA_PLAYER_VEHICLE_ATTACHMENT_Y = 0.6F; // PlayerEntity.VEHICLE_ATTACHMENT_POS
     private static final int PENDING_DISMOUNT_TICKS = 10;
-    private static final float DIRECT_HEAD_MAX_HORIZONTAL_OFFSET = 0.1F;
-    private static final float DIRECT_HEAD_MIN_Y_OFFSET = 0.2F;
-    private static final float DIRECT_HEAD_MAX_Y_OFFSET = 0.8F;
     private static final int[] EMPTY_PASSENGERS = new int[0];
 
     private final Long2ObjectMap<LongList> vehiclePassengers = new Long2ObjectOpenHashMap<>();
@@ -526,17 +523,12 @@ public class RidingTracker extends StoredObject {
     }
 
     private boolean canRideDirectly(final Entity vehicle, final Entity passenger) {
-        final Position3f offset = this.rawSeatOffset(passenger);
-        if (this.isLocalPlayer(vehicle) && offset.x() == 0F && offset.y() == 0F && offset.z() == 0F) {
-            return true;
+        if (!this.isLocalPlayer(vehicle)) {
+            return false;
         }
-        // Fallback for non-VBU Java clients: mount overhead-carried passengers directly onto the player
-        // so high-speed movement does not trail behind a detached TEXT_DISPLAY anchor.
-        return vehicle instanceof PlayerEntity
-                && Math.abs(offset.x()) <= DIRECT_HEAD_MAX_HORIZONTAL_OFFSET
-                && Math.abs(offset.z()) <= DIRECT_HEAD_MAX_HORIZONTAL_OFFSET
-                && offset.y() >= DIRECT_HEAD_MIN_Y_OFFSET
-                && offset.y() <= DIRECT_HEAD_MAX_Y_OFFSET;
+
+        final Position3f offset = this.rawSeatOffset(passenger);
+        return offset.x() == 0F && offset.y() == 0F && offset.z() == 0F;
     }
 
     private Position3f seatOffset(final Entity vehicle, final Entity passenger, final Position3f offset, final float anchorYOffset) {

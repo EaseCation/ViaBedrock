@@ -380,12 +380,11 @@ class RidingTrackerTest {
     void localPlayerCarriesAnAnchoredDisplayAboveTheirFeetAndInitializesInterpolationBeforeMounting() throws Exception {
         try (AnchorFixture fixture = new AnchorFixture()) {
             fixture.clientPlayer.setPosition(new Position3f(12.5F, 65.62F, -4.5F));
-            // Use an offset outside the overhead direct-mount fallback band (y > 0.8) to exercise detached anchor init.
-            final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 1.38F, 0F));
+            final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 0.63F, 0F));
             fixture.link(fixture.clientPlayer, egg);
 
             final PacketWrapper spawn = fixture.last(ClientboundPackets26_1.ADD_ENTITY);
-            assertPacketPosition(spawn, 12.5D, 67.00D, -4.5D);
+            assertPacketPosition(spawn, 12.5D, 66.25D, -4.5D);
             final int anchorId = spawn.get(Types.VAR_INT, 0);
             final PacketWrapper data = fixture.last(ClientboundPackets26_1.SET_ENTITY_DATA);
             assertEquals(anchorId, data.get(Types.VAR_INT, 0));
@@ -396,7 +395,7 @@ class RidingTrackerTest {
             assertEquals(anchorId, relation.get(Types.VAR_INT, 0));
             assertArrayEquals(new int[]{egg.javaId()}, relation.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
             assertTrue(fixture.packets.indexOf(data) < fixture.packets.indexOf(relation));
-            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 12.5D, 67.00D, -4.5D);
+            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 12.5D, 66.25D, -4.5D);
         }
     }
 
@@ -443,23 +442,21 @@ class RidingTrackerTest {
     }
 
     @Test
-    void eggSeatMountsDirectlyForLegacyClientFallbackWithoutDetachedAnchor() throws Exception {
+    void eggSeatFromNativeCaptureStaysAtTheSameHeightForLegacyClientWithoutCustomSeatOffset() throws Exception {
         try (AnchorFixture fixture = new AnchorFixture()) {
-            // Native capture: feet Y=65, eye/network Y=66.62, overhead seat Y=0.48 (within [0.2, 0.8]).
+            // Native acceptance: feet Y=65, eye/network Y=66.62, seat Y=0.48, egg bottom Y=67.10.
+            // Without custom_seat_offset_v1, legacy clients keep the exact detached anchor height (67.10) instead of
+            // losing seat offset via vanilla player passenger attachment (66.80).
             fixture.clientPlayer.setPosition(new Position3f(12.5F, 66.62F, -4.5F));
             final Entity egg = fixture.addDisplay(84L, 3, new Position3f(0F, 0.48F, 0F));
             fixture.link(fixture.clientPlayer, egg);
-
-            assertFalse(fixture.packets.stream().anyMatch(p -> p.getPacketType() == ClientboundPackets26_1.ADD_ENTITY));
-            final PacketWrapper relation = fixture.last(ClientboundPackets26_1.SET_PASSENGERS);
-            assertEquals(fixture.clientPlayer.javaId(), relation.get(Types.VAR_INT, 0));
-            assertArrayEquals(new int[]{egg.javaId()}, relation.get(Types.VAR_INT_ARRAY_PRIMITIVE, 0));
-
-            // Subsequent movement does not resend SET_PASSENGERS or spawn anchors.
+            assertPacketPosition(fixture.last(ClientboundPackets26_1.ADD_ENTITY), 12.5D, 67.10D, -4.5D);
             fixture.packets.clear();
-            fixture.clientPlayer.setPosition(new Position3f(15.5F, 66.62F, -4.5F));
+
+            fixture.clientPlayer.setPosition(new Position3f(13.5F, 66.62F, -4.5F));
             fixture.tracker.onEntityMoved(fixture.clientPlayer);
-            assertTrue(fixture.packets.isEmpty());
+            assertPacketPosition(fixture.last(ClientboundPackets26_1.ENTITY_POSITION_SYNC), 13.5D, 67.10D, -4.5D);
+            assertEquals(0, fixture.packets.stream().filter(p -> p.getPacketType() == ClientboundPackets26_1.SET_PASSENGERS).count());
         }
     }
 
