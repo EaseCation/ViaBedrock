@@ -88,6 +88,7 @@ public class ChunkTracker extends StoredObject {
 
     private final Long2ObjectMap<BedrockChunk> chunks = new Long2ObjectOpenHashMap<>();
     private final LongSet dirtyChunks = new LongOpenHashSet();
+    private final LongSet borderRefixChunks = new LongOpenHashSet();
     private final LongSet javaSentChunks = new LongOpenHashSet();
     private final ProgressiveChunkResendQueue progressiveChunkResends = new ProgressiveChunkResendQueue();
 
@@ -178,7 +179,7 @@ public class ChunkTracker extends StoredObject {
             return false;
         }
 
-        this.dirtyChunks.add(ChunkPosition.chunkKey(chunkX, chunkZ));
+        this.markChunkDirty(ChunkPosition.chunkKey(chunkX, chunkZ));
         return true;
     }
 
@@ -244,6 +245,7 @@ public class ChunkTracker extends StoredObject {
         final long key = chunkPos.chunkKey();
         this.chunks.remove(key);
         this.dirtyChunks.remove(key);
+        this.borderRefixChunks.remove(key);
         this.javaSentChunks.remove(key);
         this.progressiveChunkResends.forget(key);
         this.subChunkRequests.cancelColumn(key);
@@ -659,7 +661,7 @@ public class ChunkTracker extends StoredObject {
         final ClientLightStorage storage = this.user().get(ClientLightStorage.class);
         if (storage == null || !storage.isClientComputed()) {
             if (changed || (!this.javaSentChunks.contains(chunkKey) && !this.hasOutstandingSubChunks(chunkKey))) {
-                this.dirtyChunks.add(chunkKey);
+                this.markChunkDirty(chunkKey);
             }
             return;
         }
@@ -670,7 +672,7 @@ public class ChunkTracker extends StoredObject {
                         this.hasOutstandingSubChunks(chunkKey),
                         changed)
         ) {
-            this.dirtyChunks.add(chunkKey);
+            this.markChunkDirty(chunkKey);
         }
     }
 
@@ -781,7 +783,7 @@ public class ChunkTracker extends StoredObject {
         }
         levelChunkWithLight.send(BedrockProtocol.class);
         final long chunkKey = ChunkPosition.chunkKey(remappedChunk.getX(), remappedChunk.getZ());
-        this.javaSentChunks.add(chunkKey);
+        this.recordJavaChunkSent(chunkKey);
         this.progressiveChunkResends.onSnapshotSent(chunkKey);
         this.markPlayerChunkSentForJoinGate(playerChunk);
         this.sendChunkBatchFinished(1);
@@ -852,7 +854,8 @@ public class ChunkTracker extends StoredObject {
         return empty;
     }
 
-    private static final int MAX_CHUNKS_PER_TICK = 4;
+    static final int MAX_CHUNKS_PER_TICK = 8;
+    static final int MAX_BORDER_REFIX_CHUNKS_PER_TICK = 4;
     private static final int MAX_SUB_CHUNK_OFFSETS_PER_REQUEST = 256;
 
     public void tick() {
@@ -870,16 +873,31 @@ public class ChunkTracker extends StoredObject {
             this.sendSubChunkRequests();
         }
 
+        int sentChunks = 0;
         if (!this.dirtyChunks.isEmpty()) {
-            int count = 0;
-            while (!this.dirtyChunks.isEmpty() && count < MAX_CHUNKS_PER_TICK) {
+            while (!this.dirtyChunks.isEmpty() && sentChunks < MAX_CHUNKS_PER_TICK) {
                 final Long dirtyChunk = this.levelChunksLoadStartSent ? this.pollPlayerNeighborhoodDirtyChunk() : this.pollPlayerDirtyChunk();
                 if (dirtyChunk == null) {
                     break;
                 }
                 final ChunkPosition chunkPos = new ChunkPosition(dirtyChunk);
                 this.sendChunk(chunkPos.chunkX(), chunkPos.chunkZ());
-                count++;
+                sentChunks++;
+            }
+        }
+        if (!this.borderRefixChunks.isEmpty() && this.levelChunksLoadStartSent && this.playerCompileNeighborhoodSent()) {
+            int borderRefixes = 0;
+            while (!this.borderRefixChunks.isEmpty()
+                    && sentChunks < MAX_CHUNKS_PER_TICK
+                    && borderRefixes < MAX_BORDER_REFIX_CHUNKS_PER_TICK) {
+                final Long refixChunk = this.pollNextBorderRefixChunk();
+                if (refixChunk == null) {
+                    break;
+                }
+                final ChunkPosition chunkPos = new ChunkPosition(refixChunk);
+                this.sendChunk(chunkPos.chunkX(), chunkPos.chunkZ());
+                sentChunks++;
+                borderRefixes++;
             }
         }
 
@@ -1001,9 +1019,10 @@ public class ChunkTracker extends StoredObject {
         final ChunkPosition playerChunk = this.playerChunk();
         this.levelChunksLoadStartSent = false;
         this.javaSentChunks.clear();
+        this.borderRefixChunks.clear();
         for (long chunkKey : this.progressiveChunkResends.drainAll()) {
             if (this.chunks.containsKey(chunkKey)) {
-                this.dirtyChunks.add(chunkKey);
+                this.markChunkDirty(chunkKey);
             }
         }
         this.setCenter(playerChunk.chunkX(), playerChunk.chunkZ());
@@ -1011,7 +1030,44 @@ public class ChunkTracker extends StoredObject {
         this.markPlayerNeighborhoodDirty(playerChunk);
     }
 
+    void markChunkDirty(final long chunkKey) {
+        this.borderRefixChunks.remove(chunkKey);
+        this.dirtyChunks.add(chunkKey);
+    }
+
+    void markBorderRefixDirty(final long chunkKey) {
+        if (this.javaSentChunks.contains(chunkKey) && !this.dirtyChunks.contains(chunkKey)) {
+            this.borderRefixChunks.add(chunkKey);
+        }
+    }
+
+    void recordJavaChunkSent(final long chunkKey) {
+        this.javaSentChunks.add(chunkKey);
+        this.dirtyChunks.remove(chunkKey);
+        this.borderRefixChunks.remove(chunkKey);
+    }
+
+    void markLevelChunksLoadStartSent() {
+        this.levelChunksLoadStartSent = true;
+    }
+
+    boolean isBorderRefixPending(final long chunkKey) {
+        return this.borderRefixChunks.contains(chunkKey);
+    }
+
+    boolean isDirtyPending(final long chunkKey) {
+        return this.dirtyChunks.contains(chunkKey);
+    }
+
     private Long pollNextDirtyChunk() {
+        return this.pollClosestChunk(this.dirtyChunks);
+    }
+
+    private Long pollNextBorderRefixChunk() {
+        return this.pollClosestChunk(this.borderRefixChunks);
+    }
+
+    private Long pollClosestChunk(final LongSet candidates) {
         final EntityTracker entityTracker = this.user().get(EntityTracker.class);
         final int originX;
         final int originZ;
@@ -1026,7 +1082,7 @@ public class ChunkTracker extends StoredObject {
 
         Long bestKey = null;
         int bestDistance = Integer.MAX_VALUE;
-        final Iterator<Long> iterator = this.dirtyChunks.iterator();
+        final Iterator<Long> iterator = candidates.iterator();
         while (iterator.hasNext()) {
             final long key = iterator.next();
             final ChunkPosition chunkPos = new ChunkPosition(key);
@@ -1040,7 +1096,7 @@ public class ChunkTracker extends StoredObject {
             }
         }
         if (bestKey != null) {
-            this.dirtyChunks.remove((long) bestKey);
+            candidates.remove((long) bestKey);
         }
         return bestKey;
     }
@@ -1141,7 +1197,7 @@ public class ChunkTracker extends StoredObject {
             for (int chunkX = playerChunk.chunkX() - 1; chunkX <= playerChunk.chunkX() + 1; chunkX++) {
                 final long key = ChunkPosition.chunkKey(chunkX, chunkZ);
                 if (this.chunks.containsKey(key)) {
-                    this.dirtyChunks.add(key);
+                    this.markChunkDirty(key);
                 }
             }
         }
@@ -1178,7 +1234,7 @@ public class ChunkTracker extends StoredObject {
             final int nx = chunkX + (side == 0 ? -1 : side == 1 ? 1 : 0);
             final int nz = chunkZ + (side == 2 ? -1 : side == 3 ? 1 : 0);
             final long key = ChunkPosition.chunkKey(nx, nz);
-            if (this.javaSentChunks.contains(key) && this.hasSharedBorderDependency(nx, nz, side ^ 1)) this.dirtyChunks.add(key);
+            if (this.javaSentChunks.contains(key) && this.hasSharedBorderDependency(nx, nz, side ^ 1)) this.markBorderRefixDirty(key);
         }
     }
 
@@ -1209,7 +1265,7 @@ public class ChunkTracker extends StoredObject {
             final long neighborKey = ChunkPosition.chunkKey(neighborX, neighborZ);
             if (!this.javaSentChunks.contains(neighborKey)) continue;
             if (rewriter.hasCrossChunkSensitiveBlockOnBorder(chunk, side)) {
-                this.dirtyChunks.add(neighborKey);
+                this.markBorderRefixDirty(neighborKey);
             }
         }
     }
