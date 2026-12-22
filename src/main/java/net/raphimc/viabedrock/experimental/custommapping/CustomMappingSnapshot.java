@@ -180,6 +180,16 @@ public record CustomMappingSnapshot(
             final int maxCustomBlockEntityTypes,
             final int maxCustomItems,
             final int maxJavaBlockStateId) {
+        return decode(body, maxSnapshotBytes, maxCustomBlockStates, maxCustomBlockEntityTypes, maxCustomItems, maxJavaBlockStateId, null);
+    }
+
+static CustomMappingSnapshot decode(
+            final byte[] body,
+            final int maxSnapshotBytes,
+            final int maxCustomBlockStates,
+            final int maxCustomBlockEntityTypes,
+            final int maxCustomItems,
+            final int maxJavaBlockStateId, final Set<String> vanillaIdentifiersOverride) {
         final Reader r = new Reader(body, maxSnapshotBytes);
         final int schemaVersion = r.readNonNegativeVarInt("schema version");
         // Schema 3 adds a per-block-state seconds_to_destroy float after the block entity rule (for instant-break
@@ -208,7 +218,7 @@ public record CustomMappingSnapshot(
 
         final int blockStateCount = r.readNonNegativeVarInt("custom block state count");
         if (blockStateCount > maxCustomBlockStates) throw new IllegalArgumentException("Invalid custom block state count");
-        final Set<String> vanillaIdentifiers = blockStateCount == 0 ? Set.of() : vanillaBedrockIdentifiers();
+        final Set<String> vanillaIdentifiers = blockStateCount == 0 ? Set.of() : (vanillaIdentifiersOverride != null ? vanillaIdentifiersOverride : vanillaBedrockIdentifiers());
         final List<BlockStateEntry> blockStates = new ArrayList<>(blockStateCount);
         final HashSet<TypedBedrockState> seenStates = new HashSet<>();
         final HashSet<Integer> seenTargetJavaRawIds = new HashSet<>();
@@ -217,7 +227,7 @@ public record CustomMappingSnapshot(
             final int identifierId = id(r, strings);
             final String identifier = strings[identifierId];
             if (isPlaceholder(identifier)) throw new IllegalArgumentException("Placeholder block state in custom mapping snapshot");
-            if (vanillaIdentifiers.contains(identifier)) throw new IllegalArgumentException("Custom block state overrides vanilla identifier: " + identifier);
+            if (vanillaIdentifiers.contains(identifier) && !isAllowedBedrockOnlyVanillaBlock(identifier)) throw new IllegalArgumentException("Custom block state overrides vanilla identifier: " + identifier);
 
             final int propertyCount = r.readNonNegativeVarInt("property count");
             final SortedMap<String, TypedBedrockPropertyValue> properties = new TreeMap<>();
@@ -346,6 +356,12 @@ public record CustomMappingSnapshot(
             vanillaIdentifiers.add(state.namespacedIdentifier());
         }
         return vanillaIdentifiers;
+    }
+
+    private static final Set<String> ALLOWED_BEDROCK_ONLY_VANILLA_BLOCKS = Set.of("minecraft:glowingobsidian");
+
+    public static boolean isAllowedBedrockOnlyVanillaBlock(final String identifier) {
+        return identifier != null && ALLOWED_BEDROCK_ONLY_VANILLA_BLOCKS.contains(identifier);
     }
 
     private static boolean isPlaceholder(final String identifier) {

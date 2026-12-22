@@ -41,15 +41,19 @@ import net.raphimc.viabedrock.protocol.data.ProtocolConstants;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorDataIDs;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ActorFlags;
 import net.raphimc.viabedrock.protocol.data.generated.java.EntityDataFields;
+import net.raphimc.viabedrock.protocol.model.EntityProperties;
 import net.raphimc.viabedrock.protocol.model.Position3f;
 import net.raphimc.viabedrock.experimental.model.animation.ServerEntityTicker;
 import net.raphimc.viabedrock.experimental.model.animation.SimpleBoneModel;
 import net.raphimc.viabedrock.protocol.rewriter.resourcepack.CustomEntityResourceRewriter;
 import net.raphimc.viabedrock.protocol.storage.ChannelStorage;
 import net.raphimc.viabedrock.protocol.storage.EntityTracker;
+import net.raphimc.viabedrock.protocol.storage.GameSessionStorage;
 import net.raphimc.viabedrock.protocol.storage.ResourcePackStorage;
 import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;
+import team.unnamed.mocha.runtime.value.Function;
 import team.unnamed.mocha.runtime.value.MutableObjectBinding;
+import team.unnamed.mocha.runtime.value.NumberValue;
 import team.unnamed.mocha.runtime.value.Value;
 
 import java.util.*;
@@ -75,6 +79,7 @@ public class CustomEntity extends Entity {
     private boolean collisionBoxSent;
     private boolean entityDataInitialized;
     private ViaBedrockUtilityInterface.ModelRequestState lastModelRequest;
+    private final Map<String, Object> entityProperties = new HashMap<>();
 
     // Server-side animation (only used when VBU mod is NOT present)
     private ServerEntityTicker serverTicker;
@@ -155,6 +160,28 @@ public class CustomEntity extends Entity {
         this.despawn();
         this.serverTicker = null;
         this.entityDataInitialized = false;
+        this.entityProperties.clear();
+    }
+
+    public void updateEntityProperties(final EntityProperties properties) {
+        final GameSessionStorage gameSession = this.user.get(GameSessionStorage.class);
+        if (gameSession == null || properties == null) {
+            return;
+        }
+        final Map<String, Object> resolved = gameSession.resolveEntityProperties(this.type, properties);
+        if (resolved.isEmpty()) {
+            return;
+        }
+        final Map<String, Object> changed = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : resolved.entrySet()) {
+            final Object previous = this.entityProperties.put(entry.getKey(), entry.getValue());
+            if (!Objects.equals(previous, entry.getValue())) {
+                changed.put(entry.getKey(), entry.getValue());
+            }
+        }
+        if (!changed.isEmpty()) {
+            ViaBedrockUtilityInterface.sendEntityProperties(this.user, this.javaUuid(), changed);
+        }
     }
 
     @Override
@@ -565,6 +592,15 @@ public class CustomEntity extends Entity {
             if (axis == 2) return (double) pdz;
             return 0.0;
         });
+        queryBinding.set("property", (Function<Object>) (execution, arguments) -> {
+            if (arguments.length() == 0) {
+                return NumberValue.zero();
+            }
+            final Object value = this.entityProperties.get(arguments.next().eval().getAsString());
+            return value == null ? NumberValue.zero() : Value.of(value);
+        });
+        queryBinding.set("has_property", (Function<Object>) (execution, arguments) ->
+                Value.of(arguments.length() != 0 && this.entityProperties.containsKey(arguments.next().eval().getAsString())));
 
         return queryBinding;
     }

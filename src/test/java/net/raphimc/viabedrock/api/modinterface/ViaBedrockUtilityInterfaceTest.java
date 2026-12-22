@@ -30,7 +30,10 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -226,5 +229,66 @@ public class ViaBedrockUtilityInterfaceTest {
                 ViaBedrockUtilityInterface.writeCustomSeatOffset(packet(), PLAYER_UUID, Float.NaN, 2.05F, 0F, true, 0F));
         assertThrows(IllegalArgumentException.class, () ->
                 ViaBedrockUtilityInterface.writeCustomSeatOffset(packet(), null, 0F, 2.05F, 0F, true, 0F));
+    }
+
+    @Test
+    void writesEntityPropertiesPayloadWithTypedWireFormatAndCapabilityGate() throws Exception {
+        final Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("easecation:effects_paused", Boolean.TRUE);
+        properties.put("easecation:dash_stage", 2);
+        properties.put("easecation:spear_time", 0.4583F);
+        properties.put("easecation:mode", "crimson");
+
+        assertFalse(ViaBedrockUtilityInterface.supportsEntityProperties(this.user));
+        assertFalse(ViaBedrockUtilityInterface.sendEntityProperties(this.user, PLAYER_UUID, properties));
+
+        final ChannelStorage channels = new ChannelStorage();
+        channels.addChannels(List.of(
+                ViaBedrockUtilityInterface.CONFIRM_CHANNEL,
+                ViaBedrockUtilityInterface.ENTITY_PROPERTIES_V1_CAPABILITY));
+        this.user.put(channels);
+        assertTrue(ViaBedrockUtilityInterface.supportsEntityProperties(this.user));
+
+        final PacketWrapper wrapper = packet();
+        ViaBedrockUtilityInterface.writeEntityProperties(wrapper, PLAYER_UUID, properties);
+        final ByteBuf buf = serialize(wrapper);
+        try {
+            assertEquals(ViaBedrockUtilityInterface.CHANNEL, Types.STRING.read(buf));
+            assertEquals(17, buf.readInt());
+            assertEquals(PLAYER_UUID, Types.UUID.read(buf));
+            assertEquals(4, buf.readInt());
+
+            assertEquals("easecation:effects_paused", readLengthPrefixedString(buf));
+            assertEquals(0, buf.readUnsignedByte());
+            assertTrue(buf.readBoolean());
+
+            assertEquals("easecation:dash_stage", readLengthPrefixedString(buf));
+            assertEquals(1, buf.readUnsignedByte());
+            assertEquals(2, buf.readInt());
+
+            assertEquals("easecation:spear_time", readLengthPrefixedString(buf));
+            assertEquals(2, buf.readUnsignedByte());
+            assertEquals(0.4583F, buf.readFloat());
+
+            assertEquals("easecation:mode", readLengthPrefixedString(buf));
+            assertEquals(3, buf.readUnsignedByte());
+            assertEquals("crimson", readLengthPrefixedString(buf));
+
+            assertFalse(buf.isReadable());
+        } finally {
+            buf.release();
+        }
+
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeEntityProperties(packet(), PLAYER_UUID, Map.of("easecation:bad", Float.NaN)));
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeEntityProperties(packet(), null, properties));
+    }
+
+    private static String readLengthPrefixedString(final ByteBuf buf) {
+        final int length = buf.readInt();
+        final byte[] bytes = new byte[length];
+        buf.readBytes(bytes);
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 }

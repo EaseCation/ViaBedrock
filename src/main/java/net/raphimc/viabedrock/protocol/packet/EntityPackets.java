@@ -19,6 +19,7 @@ package net.raphimc.viabedrock.protocol.packet;
 
 import com.google.common.collect.Lists;
 import com.viaversion.nbt.tag.CompoundTag;
+import com.viaversion.nbt.tag.Tag;
 import com.viaversion.viaversion.api.minecraft.Holder;
 import com.viaversion.viaversion.api.minecraft.PaintingVariant;
 import com.viaversion.viaversion.api.minecraft.Vector3d;
@@ -180,7 +181,17 @@ public class EntityPackets {
                 livingEntity.updateAttributes(attributes);
             }
             entity.updateEntityData(entityData);
+            if (entity instanceof CustomEntity customEntity) {
+                customEntity.updateEntityProperties(entityProperties);
+            }
             ExperimentalFeatures.dispatchEntityLinks(wrapper.user(), entityLinks);
+        });
+        protocol.registerClientbound(ClientboundBedrockPackets.SYNC_ENTITY_PROPERTY, null, wrapper -> {
+            wrapper.cancel();
+            final Tag rawTag = wrapper.read(BedrockTypes.NETWORK_TAG); // properties
+            if (rawTag instanceof CompoundTag propertiesTag) {
+                wrapper.user().get(GameSessionStorage.class).registerEntityPropertySchema(propertiesTag);
+            }
         });
         protocol.registerClientbound(ClientboundBedrockPackets.ADD_ITEM_ENTITY, ClientboundPackets26_1.ADD_ENTITY, wrapper -> {
             final EntityTracker entityTracker = wrapper.user().get(EntityTracker.class);
@@ -612,6 +623,8 @@ public class EntityPackets {
             entity.updateEntityData(entityData, javaEntityData);
             if (entity instanceof PlayerEntity playerEntity) {
                 playerEntity.updateEntityProperties(entityProperties);
+            } else if (entity instanceof CustomEntity customEntity) {
+                customEntity.updateEntityProperties(entityProperties);
             }
             wrapper.write(Types.VAR_INT, entity.javaId()); // entity id
             wrapper.write(VersionedTypes.V26_1.entityDataList, javaEntityData); // entity data
