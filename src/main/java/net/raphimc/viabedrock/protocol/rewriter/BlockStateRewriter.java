@@ -32,6 +32,7 @@ import net.raphimc.viabedrock.api.model.BedrockBlockState;
 import net.raphimc.viabedrock.api.model.BlockState;
 import net.raphimc.viabedrock.api.util.HashedPaletteComparator;
 import net.raphimc.viabedrock.protocol.BedrockProtocol;
+import net.raphimc.viabedrock.experimental.custommapping.CustomMappingSnapshot;
 import net.raphimc.viabedrock.experimental.custommapping.CustomMappingSyncStorage;
 import net.raphimc.viabedrock.experimental.custommapping.RuntimeProjection;
 import net.raphimc.viabedrock.experimental.custommapping.RuntimeProjectionBuilder;
@@ -112,7 +113,8 @@ public class BlockStateRewriter implements StorableObject {
 
             final boolean customRuntimeState = customRuntimeStates.contains(bedrockBlockState);
             boolean projectedCustomRuntimeState = false;
-            if (runtimeProjectionBuilder != null && customRuntimeState) {
+            if (runtimeProjectionBuilder != null
+                    && (customRuntimeState || CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock(bedrockBlockState.namespacedIdentifier()))) {
                 try {
                     projectedCustomRuntimeState = runtimeProjectionBuilder.projectRuntime(bedrockId, bedrockBlockState) != -1;
                 } catch (Throwable e) {

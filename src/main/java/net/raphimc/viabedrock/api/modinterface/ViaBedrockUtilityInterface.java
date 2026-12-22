@@ -37,6 +37,7 @@ import net.raphimc.viabedrock.protocol.types.primitive.ImageType;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -59,6 +60,7 @@ public class ViaBedrockUtilityInterface {
     public static final String CUSTOM_SEAT_OFFSET_V1_CAPABILITY = "viabedrockutility:custom_seat_offset_v1";
     public static final int CUSTOM_SEAT_OFFSET_CLEAR = 0;
     public static final int CUSTOM_SEAT_OFFSET_SET = 1;
+    public static final String ENTITY_PROPERTIES_V1_CAPABILITY = "viabedrockutility:entity_properties_v1";
     public static final String CUSTOM_SPECTATOR_PROPERTY = "easecation:custom_spectator";
     /** Client capability: unmapped Bedrock particle effects can use anchor-aware V2 requests. */
     public static final String PARTICLE_RUNTIME_V2_CAPABILITY = "viabedrockutility:particle_runtime_v2";
@@ -265,7 +267,7 @@ public class ViaBedrockUtilityInterface {
         CAPE, SKIN_INFORMATION, SKIN_DATA,
         SKIN_ANIMATION_INFO, SKIN_ANIMATION_DATA,
         SPAWN_PARTICLE, SPAWN_PARTICLE_V2,
-        PLAYER_VISUAL_STATE, PLAYER_ANIMATE, INPUT_LOCKS, CUSTOM_ENTITY_MOTION, INPUT_LOCKS_V2, INPUT_LOCKS_V3, CUSTOM_SEAT_OFFSET
+        PLAYER_VISUAL_STATE, PLAYER_ANIMATE, INPUT_LOCKS, CUSTOM_ENTITY_MOTION, INPUT_LOCKS_V2, INPUT_LOCKS_V3, CUSTOM_SEAT_OFFSET, ENTITY_PROPERTIES
     }
 
     /** 确认新代理能区分普通移动与瞬移，旧代理不会误启用客户端插值。 */
@@ -337,6 +339,109 @@ public class ViaBedrockUtilityInterface {
         final ChannelStorage channels = user.get(ChannelStorage.class);
         return channels != null && channels.hasChannel(CONFIRM_CHANNEL)
                 && channels.hasChannel(CUSTOM_SEAT_OFFSET_V1_CAPABILITY);
+    }
+
+    public static boolean supportsEntityProperties(final UserConnection user) {
+        final ChannelStorage channels = user.get(ChannelStorage.class);
+        return channels != null && channels.hasChannel(CONFIRM_CHANNEL)
+                && channels.hasChannel(ENTITY_PROPERTIES_V1_CAPABILITY);
+    }
+
+    static final int MAX_ENTITY_PROPERTIES_PER_PACKET = 256;
+    static final int MAX_ENTITY_PROPERTY_STRING_BYTES = 1024;
+
+    public static boolean sendEntityProperties(final UserConnection user, final UUID entityUuid,
+                                               final Map<String, Object> properties) {
+        if (!supportsEntityProperties(user) || entityUuid == null || properties == null || properties.isEmpty()) {
+            return false;
+        }
+        // 与 VBU 解码器上限对齐：过滤异常超长键/值并按 256 项分批发送，避免上游异常包导致客户端断连
+        final Map<String, Object> batch = new LinkedHashMap<>();
+        boolean sent = false;
+        for (Map.Entry<String, Object> entry : properties.entrySet()) {
+            final String name = entry.getKey();
+            final Object value = entry.getValue();
+            if (!isValidEntityPropertyEntry(name, value)) {
+                continue;
+            }
+            batch.put(name, value);
+            if (batch.size() >= MAX_ENTITY_PROPERTIES_PER_PACKET) {
+                final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+                writeEntityProperties(pluginMessage, entityUuid, batch);
+                pluginMessage.send(BedrockProtocol.class);
+                batch.clear();
+                sent = true;
+            }
+        }
+        if (!batch.isEmpty()) {
+            final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+            writeEntityProperties(pluginMessage, entityUuid, batch);
+            pluginMessage.send(BedrockProtocol.class);
+            sent = true;
+        }
+        return sent;
+    }
+
+    private static boolean isValidEntityPropertyEntry(final String name, final Object value) {
+        if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+            return false;
+        }
+        if (value instanceof Boolean || value instanceof Integer) {
+            return true;
+        }
+        if (value instanceof Float number) {
+            return Float.isFinite(number);
+        }
+        if (value instanceof String text) {
+            return text.getBytes(StandardCharsets.UTF_8).length <= MAX_ENTITY_PROPERTY_STRING_BYTES;
+        }
+        return false;
+    }
+
+    static void writeEntityProperties(final PacketWrapper pluginMessage, final UUID entityUuid,
+                                      final Map<String, Object> properties) {
+        if (entityUuid == null) {
+            throw new IllegalArgumentException("Entity properties UUID cannot be null");
+        }
+        if (properties == null || properties.isEmpty()) {
+            throw new IllegalArgumentException("Entity properties map cannot be null or empty");
+        }
+        if (properties.size() > MAX_ENTITY_PROPERTIES_PER_PACKET) {
+            throw new IllegalArgumentException("Entity properties count exceeds limit: " + properties.size());
+        }
+        pluginMessage.write(Types.STRING, CHANNEL);
+        pluginMessage.write(Types.INT, PayloadType.ENTITY_PROPERTIES.ordinal());
+        pluginMessage.write(Types.UUID, entityUuid);
+        pluginMessage.write(Types.INT, properties.size());
+        for (Map.Entry<String, Object> entry : properties.entrySet()) {
+            final String name = entry.getKey();
+            if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+                throw new IllegalArgumentException("Invalid entity property name: " + name);
+            }
+            writeString(pluginMessage, name);
+            final Object value = entry.getValue();
+            if (value instanceof Boolean flag) {
+                pluginMessage.write(Types.UNSIGNED_BYTE, (short) 0);
+                pluginMessage.write(Types.BOOLEAN, flag);
+            } else if (value instanceof Integer number) {
+                pluginMessage.write(Types.UNSIGNED_BYTE, (short) 1);
+                pluginMessage.write(Types.INT, number);
+            } else if (value instanceof Float number) {
+                if (!Float.isFinite(number)) {
+                    throw new IllegalArgumentException("Non-finite float entity property: " + name);
+                }
+                pluginMessage.write(Types.UNSIGNED_BYTE, (short) 2);
+                pluginMessage.write(Types.FLOAT, number);
+            } else if (value instanceof String text) {
+                if (text.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+                    throw new IllegalArgumentException("Oversize string entity property: " + name);
+                }
+                pluginMessage.write(Types.UNSIGNED_BYTE, (short) 3);
+                writeString(pluginMessage, text);
+            } else {
+                throw new IllegalArgumentException("Unsupported entity property value for " + name + ": " + value);
+            }
+        }
     }
 
     public static boolean sendCustomSeatOffset(final UserConnection user, final UUID passengerUuid,

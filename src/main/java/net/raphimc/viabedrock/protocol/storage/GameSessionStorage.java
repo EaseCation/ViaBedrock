@@ -20,8 +20,12 @@ package net.raphimc.viabedrock.protocol.storage;
 import com.vdurmont.semver4j.Semver;
 import com.viaversion.nbt.tag.CompoundTag;
 import com.viaversion.nbt.tag.ListTag;
+import com.viaversion.nbt.tag.NumberTag;
+import com.viaversion.nbt.tag.StringTag;
 import com.viaversion.viaversion.api.connection.StoredObject;
 import com.viaversion.viaversion.api.connection.UserConnection;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2IntMap;
+import com.viaversion.viaversion.libs.fastutil.ints.Int2ObjectMap;
 import com.viaversion.viaversion.libs.fastutil.ints.IntIntImmutablePair;
 import com.viaversion.viaversion.libs.fastutil.ints.IntIntPair;
 import com.viaversion.viaversion.libs.mcstructs.text.TextComponent;
@@ -29,9 +33,14 @@ import net.raphimc.viabedrock.protocol.BedrockProtocol;
 import net.raphimc.viabedrock.protocol.data.JavaRegistries;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.ChatRestrictionLevel;
 import net.raphimc.viabedrock.protocol.data.enums.bedrock.generated.GameType;
+import net.raphimc.viabedrock.protocol.model.EntityProperties;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -42,6 +51,27 @@ public class GameSessionStorage extends StoredObject {
     private final Map<String, IntIntPair> bedrockDimensionDefinitions = new HashMap<>();
     private final Set<String> availableEntityIdentifiers = new HashSet<>(BedrockProtocol.MAPPINGS.getBedrockEntities().keySet());
     private final Map<String, Integer> playerEntityPropertyIndices = new HashMap<>();
+    private final Map<String, List<EntityPropertyDefinition>> entityPropertySchemas = new HashMap<>();
+
+    public enum EntityPropertyType {
+        INT,
+        FLOAT,
+        BOOL,
+        ENUM;
+
+        static EntityPropertyType fromId(final int id) {
+            return switch (id) {
+                case 0 -> INT;
+                case 1 -> FLOAT;
+                case 2 -> BOOL;
+                case 3 -> ENUM;
+                default -> null;
+            };
+        }
+    }
+
+    public record EntityPropertyDefinition(String name, EntityPropertyType type, List<String> enumValues) {
+    }
     private Semver bedrockVanillaVersion;
     private boolean flatGenerator;
     private int movementRewindHistorySize;
@@ -99,6 +129,118 @@ public class GameSessionStorage extends StoredObject {
     public void setPlayerEntityProperties(final CompoundTag propertiesTag) {
         this.playerEntityPropertyIndices.clear();
         this.playerEntityPropertyIndices.putAll(parsePlayerEntityPropertyIndices(propertiesTag));
+        this.registerEntityPropertySchema(propertiesTag);
+    }
+
+    public void registerEntityPropertySchema(final CompoundTag propertiesTag) {
+        if (propertiesTag == null) {
+            return;
+        }
+        final String entityIdentifier = propertiesTag.getString("type");
+        if (entityIdentifier == null || entityIdentifier.isBlank()) {
+            return;
+        }
+        final List<EntityPropertyDefinition> schema = parseEntityPropertySchema(propertiesTag);
+        this.entityPropertySchemas.put(entityIdentifier, schema);
+        if ("minecraft:player".equals(entityIdentifier)) {
+            this.playerEntityPropertyIndices.clear();
+            for (int index = 0; index < schema.size(); index++) {
+                final EntityPropertyDefinition definition = schema.get(index);
+                if (definition != null) {
+                    this.playerEntityPropertyIndices.put(definition.name(), index);
+                }
+            }
+        }
+    }
+
+    static List<EntityPropertyDefinition> parseEntityPropertySchema(final CompoundTag propertiesTag) {
+        final ListTag<CompoundTag> properties = propertiesTag.getListTag("properties", CompoundTag.class);
+        if (properties == null || properties.isEmpty()) {
+            return List.of();
+        }
+        final List<EntityPropertyDefinition> definitions = new ArrayList<>(properties.size());
+        for (int index = 0; index < properties.size(); index++) {
+            final CompoundTag entry = properties.get(index);
+            final String name = entry != null ? entry.getString("name") : null;
+            final NumberTag typeTag = entry != null ? entry.getNumberTag("type") : null;
+            final EntityPropertyType type = typeTag != null ? EntityPropertyType.fromId(typeTag.asInt()) : null;
+            if (name == null || name.isBlank() || type == null) {
+                // 保留槽位下标，确保后续属性的线协议索引不发生偏移。
+                definitions.add(null);
+                continue;
+            }
+            final List<String> enumValues;
+            if (type == EntityPropertyType.ENUM) {
+                final ListTag<StringTag> enumTag = entry.getListTag("enum", StringTag.class);
+                if (enumTag != null && !enumTag.isEmpty()) {
+                    final List<String> values = new ArrayList<>(enumTag.size());
+                    for (StringTag valueTag : enumTag) {
+                        values.add(valueTag.getValue());
+                    }
+                    enumValues = List.copyOf(values);
+                } else {
+                    enumValues = List.of();
+                }
+            } else {
+                enumValues = List.of();
+            }
+            definitions.add(new EntityPropertyDefinition(name, type, enumValues));
+        }
+        return Collections.unmodifiableList(definitions);
+    }
+
+    public List<EntityPropertyDefinition> getEntityPropertySchema(final String entityIdentifier) {
+        if (entityIdentifier == null) {
+            return List.of();
+        }
+        return this.entityPropertySchemas.getOrDefault(entityIdentifier, List.of());
+    }
+
+    public Map<String, Object> resolveEntityProperties(final String entityIdentifier, final EntityProperties properties) {
+        return resolveEntityProperties(this.getEntityPropertySchema(entityIdentifier), properties);
+    }
+
+    static Map<String, Object> resolveEntityProperties(final List<EntityPropertyDefinition> schema, final EntityProperties properties) {
+        if (properties == null || schema == null || schema.isEmpty()) {
+            return Map.of();
+        }
+        final Map<String, Object> resolved = new LinkedHashMap<>();
+        for (Int2IntMap.Entry entry : properties.intProperties().int2IntEntrySet()) {
+            final int index = entry.getIntKey();
+            if (index < 0 || index >= schema.size()) {
+                continue;
+            }
+            final EntityPropertyDefinition definition = schema.get(index);
+            if (definition == null) {
+                continue;
+            }
+            final int rawValue = entry.getIntValue();
+            switch (definition.type()) {
+                case INT -> resolved.put(definition.name(), rawValue);
+                case BOOL -> resolved.put(definition.name(), rawValue != 0);
+                case ENUM -> {
+                    if (rawValue >= 0 && rawValue < definition.enumValues().size()) {
+                        resolved.put(definition.name(), definition.enumValues().get(rawValue));
+                    }
+                }
+                case FLOAT -> {
+                }
+            }
+        }
+        for (Int2ObjectMap.Entry<Float> entry : properties.floatProperties().int2ObjectEntrySet()) {
+            final int index = entry.getIntKey();
+            if (index < 0 || index >= schema.size()) {
+                continue;
+            }
+            final EntityPropertyDefinition definition = schema.get(index);
+            final Float rawValue = entry.getValue();
+            if (definition == null || definition.type() != EntityPropertyType.FLOAT
+                    || rawValue == null || !Float.isFinite(rawValue)) {
+                continue;
+            }
+            resolved.put(definition.name(), rawValue);
+        }
+        return resolved;
     }
 
     static Map<String, Integer> parsePlayerEntityPropertyIndices(final CompoundTag propertiesTag) {

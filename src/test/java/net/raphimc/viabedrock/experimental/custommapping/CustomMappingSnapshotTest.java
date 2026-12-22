@@ -13,12 +13,16 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CustomMappingSnapshotTest {
 
@@ -100,6 +104,63 @@ class CustomMappingSnapshotTest {
 
         assertEquals(0, projection.toAccess().customItem("easecation:hxgz_planks").maxStackSize());
         assertNull(projection.toAccess().customItem("easecation:missing"));
+    }
+
+    @Test
+    void allowsBedrockOnlyGlowingObsidianOverrideWhileRejectingOtherVanillaBlocks() {
+        assertTrue(CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock("minecraft:glowingobsidian"));
+        assertFalse(CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock("minecraft:crying_obsidian"));
+        assertFalse(CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock("minecraft:stone"));
+
+        final Set<String> vanillaIds = Set.of("minecraft:glowingobsidian", "minecraft:crying_obsidian", "minecraft:stone");
+        final CustomMappingSnapshot allowed = CustomMappingSnapshot.decode(
+                singleBlockSnapshot("minecraft:glowingobsidian", "minecraft:crying_obsidian", 30_000, 12, 15),
+                1_048_576, 16, 16, 16, 32_767, vanillaIds);
+        assertEquals(1, allowed.blockStates().size());
+        assertEquals("minecraft:glowingobsidian", allowed.blockStates().getFirst().bedrockState().identifier());
+        assertEquals(30_000, allowed.blockStates().getFirst().targetJavaRawId());
+        assertEquals(12, allowed.blockStates().getFirst().emit());
+
+        assertThrows(IllegalArgumentException.class, () -> CustomMappingSnapshot.decode(
+                singleBlockSnapshot("minecraft:crying_obsidian", "minecraft:obsidian", 30_001, 10, 15),
+                1_048_576, 16, 16, 16, 32_767, vanillaIds));
+    }
+
+    private static byte[] singleBlockSnapshot(final String bedrockId, final String fallbackJavaState,
+                                              final int targetJavaRawId, final int emit, final int filter) {
+        final List<String> strings = new ArrayList<>(Set.of(bedrockId, fallbackJavaState));
+        strings.sort(CustomMappingSnapshot::compareUtf8);
+        final int bedrockIdIndex = strings.indexOf(bedrockId);
+        final int fallbackIndex = strings.indexOf(fallbackJavaState);
+
+        final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeVarInt(out, 5); // schema version
+        writeVarInt(out, 772); // java protocol
+        writeVarInt(out, 0); // flags
+        writeVarInt(out, strings.size());
+        for (String value : strings) {
+            writeString(out, value);
+        }
+        writeVarInt(out, 1); // 1 block state
+        writeVarInt(out, bedrockIdIndex);
+        writeVarInt(out, 0); // 0 properties
+        writeVarInt(out, targetJavaRawId);
+        writeVarInt(out, fallbackIndex);
+        out.write(emit);
+        out.write(filter);
+        out.write(0); // block entity rule NONE
+        writeFloatBits(out, 10.0F);
+        writeVarInt(out, 0); // 0 block entity types
+        writeVarInt(out, 0); // 0 items
+        return out.toByteArray();
+    }
+
+    private static void writeFloatBits(final ByteArrayOutputStream out, final float value) {
+        final int bits = Float.floatToRawIntBits(value);
+        out.write((bits >>> 24) & 0xFF);
+        out.write((bits >>> 16) & 0xFF);
+        out.write((bits >>> 8) & 0xFF);
+        out.write(bits & 0xFF);
     }
 
     private static CustomMappingSnapshot decode(final byte[] body) {
