@@ -183,7 +183,7 @@ public record CustomMappingSnapshot(
         return decode(body, maxSnapshotBytes, maxCustomBlockStates, maxCustomBlockEntityTypes, maxCustomItems, maxJavaBlockStateId, null);
     }
 
-static CustomMappingSnapshot decode(
+    static CustomMappingSnapshot decode(
             final byte[] body,
             final int maxSnapshotBytes,
             final int maxCustomBlockStates,

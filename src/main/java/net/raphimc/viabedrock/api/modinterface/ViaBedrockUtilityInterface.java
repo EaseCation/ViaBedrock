@@ -37,6 +37,7 @@ import net.raphimc.viabedrock.protocol.types.primitive.ImageType;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
@@ -346,15 +347,55 @@ public class ViaBedrockUtilityInterface {
                 && channels.hasChannel(ENTITY_PROPERTIES_V1_CAPABILITY);
     }
 
+    static final int MAX_ENTITY_PROPERTIES_PER_PACKET = 256;
+    static final int MAX_ENTITY_PROPERTY_STRING_BYTES = 1024;
+
     public static boolean sendEntityProperties(final UserConnection user, final UUID entityUuid,
                                                final Map<String, Object> properties) {
         if (!supportsEntityProperties(user) || entityUuid == null || properties == null || properties.isEmpty()) {
             return false;
         }
-        final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
-        writeEntityProperties(pluginMessage, entityUuid, properties);
-        pluginMessage.send(BedrockProtocol.class);
-        return true;
+        // 与 VBU 解码器上限对齐：过滤异常超长键/值并按 256 项分批发送，避免上游异常包导致客户端断连
+        final Map<String, Object> batch = new LinkedHashMap<>();
+        boolean sent = false;
+        for (Map.Entry<String, Object> entry : properties.entrySet()) {
+            final String name = entry.getKey();
+            final Object value = entry.getValue();
+            if (!isValidEntityPropertyEntry(name, value)) {
+                continue;
+            }
+            batch.put(name, value);
+            if (batch.size() >= MAX_ENTITY_PROPERTIES_PER_PACKET) {
+                final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+                writeEntityProperties(pluginMessage, entityUuid, batch);
+                pluginMessage.send(BedrockProtocol.class);
+                batch.clear();
+                sent = true;
+            }
+        }
+        if (!batch.isEmpty()) {
+            final PacketWrapper pluginMessage = PacketWrapper.create(ClientboundPackets26_1.CUSTOM_PAYLOAD, user);
+            writeEntityProperties(pluginMessage, entityUuid, batch);
+            pluginMessage.send(BedrockProtocol.class);
+            sent = true;
+        }
+        return sent;
+    }
+
+    private static boolean isValidEntityPropertyEntry(final String name, final Object value) {
+        if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+            return false;
+        }
+        if (value instanceof Boolean || value instanceof Integer) {
+            return true;
+        }
+        if (value instanceof Float number) {
+            return Float.isFinite(number);
+        }
+        if (value instanceof String text) {
+            return text.getBytes(StandardCharsets.UTF_8).length <= MAX_ENTITY_PROPERTY_STRING_BYTES;
+        }
+        return false;
     }
 
     static void writeEntityProperties(final PacketWrapper pluginMessage, final UUID entityUuid,
@@ -365,12 +406,19 @@ public class ViaBedrockUtilityInterface {
         if (properties == null || properties.isEmpty()) {
             throw new IllegalArgumentException("Entity properties map cannot be null or empty");
         }
+        if (properties.size() > MAX_ENTITY_PROPERTIES_PER_PACKET) {
+            throw new IllegalArgumentException("Entity properties count exceeds limit: " + properties.size());
+        }
         pluginMessage.write(Types.STRING, CHANNEL);
         pluginMessage.write(Types.INT, PayloadType.ENTITY_PROPERTIES.ordinal());
         pluginMessage.write(Types.UUID, entityUuid);
         pluginMessage.write(Types.INT, properties.size());
         for (Map.Entry<String, Object> entry : properties.entrySet()) {
-            writeString(pluginMessage, entry.getKey());
+            final String name = entry.getKey();
+            if (name == null || name.isEmpty() || name.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+                throw new IllegalArgumentException("Invalid entity property name: " + name);
+            }
+            writeString(pluginMessage, name);
             final Object value = entry.getValue();
             if (value instanceof Boolean flag) {
                 pluginMessage.write(Types.UNSIGNED_BYTE, (short) 0);
@@ -380,15 +428,18 @@ public class ViaBedrockUtilityInterface {
                 pluginMessage.write(Types.INT, number);
             } else if (value instanceof Float number) {
                 if (!Float.isFinite(number)) {
-                    throw new IllegalArgumentException("Non-finite float entity property: " + entry.getKey());
+                    throw new IllegalArgumentException("Non-finite float entity property: " + name);
                 }
                 pluginMessage.write(Types.UNSIGNED_BYTE, (short) 2);
                 pluginMessage.write(Types.FLOAT, number);
             } else if (value instanceof String text) {
+                if (text.getBytes(StandardCharsets.UTF_8).length > MAX_ENTITY_PROPERTY_STRING_BYTES) {
+                    throw new IllegalArgumentException("Oversize string entity property: " + name);
+                }
                 pluginMessage.write(Types.UNSIGNED_BYTE, (short) 3);
                 writeString(pluginMessage, text);
             } else {
-                throw new IllegalArgumentException("Unsupported entity property value for " + entry.getKey() + ": " + value);
+                throw new IllegalArgumentException("Unsupported entity property value for " + name + ": " + value);
             }
         }
     }

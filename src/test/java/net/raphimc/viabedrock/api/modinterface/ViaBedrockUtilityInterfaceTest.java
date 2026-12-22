@@ -30,7 +30,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -283,6 +282,15 @@ public class ViaBedrockUtilityInterfaceTest {
                 ViaBedrockUtilityInterface.writeEntityProperties(packet(), PLAYER_UUID, Map.of("easecation:bad", Float.NaN)));
         assertThrows(IllegalArgumentException.class, () ->
                 ViaBedrockUtilityInterface.writeEntityProperties(packet(), null, properties));
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeEntityProperties(packet(), PLAYER_UUID,
+                        Map.of("a".repeat(ViaBedrockUtilityInterface.MAX_ENTITY_PROPERTY_STRING_BYTES + 1), 1)));
+        final Map<String, Object> oversizedBatch = new LinkedHashMap<>();
+        for (int i = 0; i <= ViaBedrockUtilityInterface.MAX_ENTITY_PROPERTIES_PER_PACKET; i++) {
+            oversizedBatch.put("easecation:p" + i, i);
+        }
+        assertThrows(IllegalArgumentException.class, () ->
+                ViaBedrockUtilityInterface.writeEntityProperties(packet(), PLAYER_UUID, oversizedBatch));
     }
 
     private static String readLengthPrefixedString(final ByteBuf buf) {

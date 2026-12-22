@@ -79,6 +79,18 @@ public class CustomEntity extends Entity {
     private boolean collisionBoxSent;
     private boolean entityDataInitialized;
     private ViaBedrockUtilityInterface.ModelRequestState lastModelRequest;
+    // 缺失属性同时兼容数值(0)与字符串("")上下文，与客户端 VBU 语义保持一致
+    private static final Value MISSING_PROPERTY = new Value() {
+        @Override
+        public String getAsString() {
+            return "";
+        }
+
+        @Override
+        public boolean getAsBoolean() {
+            return false;
+        }
+    };
     private final Map<String, Object> entityProperties = new HashMap<>();
 
     // Server-side animation (only used when VBU mod is NOT present)
@@ -181,6 +193,10 @@ public class CustomEntity extends Entity {
         }
         if (!changed.isEmpty()) {
             ViaBedrockUtilityInterface.sendEntityProperties(this.user, this.javaUuid(), changed);
+            if (this.spawned && this.evaluateRenderControllerChange()) {
+                this.despawn();
+                this.spawn();
+            }
         }
     }
 
@@ -594,10 +610,10 @@ public class CustomEntity extends Entity {
         });
         queryBinding.set("property", (Function<Object>) (execution, arguments) -> {
             if (arguments.length() == 0) {
-                return NumberValue.zero();
+                return MISSING_PROPERTY;
             }
             final Object value = this.entityProperties.get(arguments.next().eval().getAsString());
-            return value == null ? NumberValue.zero() : Value.of(value);
+            return value == null ? MISSING_PROPERTY : Value.of(value);
         });
         queryBinding.set("has_property", (Function<Object>) (execution, arguments) ->
                 Value.of(arguments.length() != 0 && this.entityProperties.containsKey(arguments.next().eval().getAsString())));

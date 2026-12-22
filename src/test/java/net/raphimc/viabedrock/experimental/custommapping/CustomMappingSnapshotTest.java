@@ -13,14 +13,16 @@ import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CustomMappingSnapshotTest {
 
@@ -110,7 +112,7 @@ class CustomMappingSnapshotTest {
         assertFalse(CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock("minecraft:crying_obsidian"));
         assertFalse(CustomMappingSnapshot.isAllowedBedrockOnlyVanillaBlock("minecraft:stone"));
 
-        final java.util.Set<String> vanillaIds = java.util.Set.of("minecraft:glowingobsidian", "minecraft:crying_obsidian", "minecraft:stone");
+        final Set<String> vanillaIds = Set.of("minecraft:glowingobsidian", "minecraft:crying_obsidian", "minecraft:stone");
         final CustomMappingSnapshot allowed = CustomMappingSnapshot.decode(
                 singleBlockSnapshot("minecraft:glowingobsidian", "minecraft:crying_obsidian", 30_000, 12, 15),
                 1_048_576, 16, 16, 16, 32_767, vanillaIds);
@@ -126,7 +128,7 @@ class CustomMappingSnapshotTest {
 
     private static byte[] singleBlockSnapshot(final String bedrockId, final String fallbackJavaState,
                                               final int targetJavaRawId, final int emit, final int filter) {
-        final List<String> strings = new java.util.ArrayList<>(java.util.Set.of(bedrockId, fallbackJavaState));
+        final List<String> strings = new ArrayList<>(Set.of(bedrockId, fallbackJavaState));
         strings.sort(CustomMappingSnapshot::compareUtf8);
         final int bedrockIdIndex = strings.indexOf(bedrockId);
         final int fallbackIndex = strings.indexOf(fallbackJavaState);
