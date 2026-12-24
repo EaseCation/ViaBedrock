@@ -19,8 +19,10 @@ package net.raphimc.viabedrock.protocol.rewriter.resourcepack;
 
 import com.viaversion.viaversion.api.minecraft.item.data.ItemModel;
 import com.viaversion.viaversion.libs.gson.JsonArray;
+import com.viaversion.viaversion.libs.gson.JsonElement;
 import com.viaversion.viaversion.libs.gson.JsonObject;
 import com.viaversion.viaversion.util.Key;
+import net.raphimc.viabedrock.ViaBedrock;
 import net.raphimc.viabedrock.api.resourcepack.ResourcePack;
 import net.raphimc.viabedrock.api.resourcepack.content.Content;
 import net.raphimc.viabedrock.api.resourcepack.definition.ItemDefinitions;
@@ -32,7 +34,10 @@ import org.cube.converter.model.impl.bedrock.BedrockGeometryModel;
 import org.cube.converter.model.impl.java.JavaItemModel;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.logging.Level;
 
 public class CustomAttachableResourceRewriter extends ItemModelResourceRewriter {
 
@@ -48,6 +53,7 @@ public class CustomAttachableResourceRewriter extends ItemModelResourceRewriter 
 
     @Override
     public void apply(final ResourcePackStorage resourcePackStorage, final Content javaContent) {
+        final Map<String, JsonObject> firstPersonAnimations = findFirstPersonAnimations(resourcePackStorage);
         for (Map.Entry<String, AttachableDefinitions.AttachableDefinition> attachableEntry : resourcePackStorage.getAttachables().attachables().entrySet()) {
             final AttachableDefinitions.AttachableDefinition attachableDefinition = attachableEntry.getValue();
             final Map<String, JsonObject> javaModelDefinitions = new HashMap<>();
@@ -88,8 +94,11 @@ public class CustomAttachableResourceRewriter extends ItemModelResourceRewriter 
                 final JsonObject value = new JsonObject();
                 value.add("scale", scaling);
 
-                display.add("firstperson_righthand", value);
-                display.add("firstperson_lefthand", value);
+                final JsonObject firstPersonTransform = FirstPersonAttachableTransform.toJavaDisplay(
+                        attachableDefinition.attachableData(), bedrockGeometry, firstPersonAnimations, safeScale);
+                final JsonObject firstPersonValue = firstPersonTransform != null ? firstPersonTransform : value;
+                display.add("firstperson_righthand", firstPersonValue);
+                display.add("firstperson_lefthand", firstPersonValue); // Mirrored by the client
                 display.add("thirdperson_righthand", value);
                 display.add("thirdperson_lefthand", value);
                 display.add("head", value);
@@ -128,6 +137,40 @@ public class CustomAttachableResourceRewriter extends ItemModelResourceRewriter 
         }
     }
 
+    private static Map<String, JsonObject> findFirstPersonAnimations(final ResourcePackStorage resourcePackStorage) {
+        final Set<String> missingIdentifiers = new HashSet<>();
+        for (AttachableDefinitions.AttachableDefinition attachableDefinition : resourcePackStorage.getAttachables().attachables().values()) {
+            missingIdentifiers.addAll(FirstPersonAttachableTransform.getActiveAnimationIdentifiers(attachableDefinition.attachableData()));
+        }
+        missingIdentifiers.removeIf(identifier -> identifier.startsWith("controller."));
+
+        final Map<String, JsonObject> animations = new HashMap<>();
+        for (ResourcePack pack : resourcePackStorage.getPackStackTopToBottom()) {
+            if (missingIdentifiers.isEmpty()) {
+                break;
+            }
+            final Map<String, JsonObject> packAnimations = new HashMap<>();
+            for (String path : pack.content().getFilesDeep("animations/", ".json")) {
+                try {
+                    final JsonObject definitions = pack.content().getJson(path).getAsJsonObject("animations");
+                    if (definitions == null) {
+                        continue;
+                    }
+                    for (Map.Entry<String, JsonElement> entry : definitions.entrySet()) {
+                        if (missingIdentifiers.contains(entry.getKey()) && entry.getValue().isJsonObject()) {
+                            packAnimations.put(entry.getKey(), entry.getValue().getAsJsonObject());
+                        }
+                    }
+                } catch (Throwable e) {
+                    ViaBedrock.getPlatform().getLogger().log(Level.WARNING, "Failed to parse animation definition " + path + " in pack " + pack.key(), e);
+                }
+            }
+            animations.putAll(packAnimations);
+            missingIdentifiers.removeAll(packAnimations.keySet());
+        }
+        return animations;
+    }
+
     @Override
     public void initRuntimeData(final ResourcePackStorage resourcePackStorage) {
         for (Map.Entry<String, AttachableDefinitions.AttachableDefinition> attachableEntry : resourcePackStorage.getAttachables().attachables().entrySet()) {
@@ -151,7 +194,7 @@ public class CustomAttachableResourceRewriter extends ItemModelResourceRewriter 
 
     @Override
     public String artifactFingerprint() {
-        return "3";
+        return "4";
     }
 
 }
