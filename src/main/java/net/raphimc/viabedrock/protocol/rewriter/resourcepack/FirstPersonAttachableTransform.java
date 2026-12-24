@@ -79,7 +79,7 @@ final class FirstPersonAttachableTransform {
         boolean animated = false;
         for (Parent bone : bones) {
             final Vector3f position = new Vector3f();
-            final Vector3f rotation = toVector(bone.getRotation());
+            final Vector3f rotation = toVector(bone.getRotation()); // The converted Java model only contains the rotation of the cubes
             final Vector3f scale = new Vector3f(1F);
             for (JsonObject animation : activeAnimations) {
                 final JsonObject channels = findBone(animation, bone.getName());
@@ -208,7 +208,7 @@ final class FirstPersonAttachableTransform {
                 final JsonArray array = channel.getAsJsonArray();
                 return new Vector3f(array.get(0).getAsFloat(), array.get(1).getAsFloat(), array.get(2).getAsFloat());
             }
-        } catch (NumberFormatException ignored) { // MoLang expression
+        } catch (NumberFormatException | UnsupportedOperationException | IllegalStateException ignored) { // MoLang expression or malformed value
         }
         return null;
     }

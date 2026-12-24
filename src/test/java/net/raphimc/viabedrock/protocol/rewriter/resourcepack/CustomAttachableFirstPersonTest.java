@@ -49,6 +49,14 @@ class CustomAttachableFirstPersonTest {
     }
 
     @Test
+    void staticRotationOfASharedBoneIsPartOfThePose() {
+        final JsonObject staticRotation = convert(BOUND, "\"rotation\":[0,90,0],", "\"scale\":0.5");
+        final JsonObject animatedRotation = convert(BOUND, "\"rotation\":[0,90,0],\"scale\":0.5");
+        assertEquals(animatedRotation.get("firstperson_righthand"), staticRotation.get("firstperson_righthand"));
+        assertUnchanged(staticRotation, "thirdperson_righthand");
+    }
+
+    @Test
     void animationOfASingleDetailDoesNotAffectTheWholeModel() {
         final JsonObject display = convert(BOUND, STATIC_TOOL + "},\"detail\":{\"rotation\":{\"0.0\":[0,0,0],\"1.0\":[0,360,0]},\"scale\":3");
         assertVector(display, "firstperson_righthand", "scale", 0.5F, 0.5F, 0.5F);
@@ -58,6 +66,8 @@ class CustomAttachableFirstPersonTest {
     void poseWhichCannotBeExpressedInJavaKeepsTheOldTransform() {
         assertUnchanged(convert(BOUND, "\"scale\":\"query.life_time\""), "firstperson_righthand");
         assertUnchanged(convert(BOUND, "\"scale\":0"), "firstperson_righthand");
+        assertUnchanged(convert(BOUND, "\"scale\":-1"), "firstperson_righthand");
+        assertUnchanged(convert(BOUND, "\"position\":[0,null,0]"), "firstperson_righthand");
         assertUnchanged(convert("", STATIC_TOOL), "firstperson_righthand");
     }
 
@@ -75,6 +85,10 @@ class CustomAttachableFirstPersonTest {
     }
 
     private static JsonObject convert(final String binding, final String toolChannels) {
+        return convert(binding, "", toolChannels);
+    }
+
+    private static JsonObject convert(final String binding, final String toolBone, final String toolChannels) {
         final InMemoryContent input = new InMemoryContent();
         input.putString("manifest.json", """
                 {"format_version":2,"header":{"name":"attachable-first-person-test","description":"attachable-first-person-test",
@@ -95,9 +109,9 @@ class CustomAttachableFirstPersonTest {
         input.putString("models/entity/bat.geo.json", """
                 {"format_version":"1.16.0","minecraft:geometry":[{"description":{"identifier":"geometry.test.bat",
                 "texture_width":16,"texture_height":16},"bones":[{"name":"root",%s"pivot":[0,0,0]},
-                {"name":"tool","parent":"root","pivot":[2,8,-1],"cubes":[{"origin":[0,0,0],"size":[2,2,2],"uv":[0,0]}]},
+                {"name":"tool","parent":"root",%s"pivot":[2,8,-1],"cubes":[{"origin":[0,0,0],"size":[2,2,2],"uv":[0,0]}]},
                 {"name":"detail","parent":"tool","pivot":[0,2,0],"cubes":[{"origin":[0,2,0],"size":[1,1,1],"uv":[0,0]}]}]}]}
-                """.formatted(binding));
+                """.formatted(binding, toolBone));
         final ResourcePackStorage storage = ResourcePackStorage.createUnshared(List.of(new ResourcePack(input)));
         final InMemoryContent output = new InMemoryContent();
         new CustomAttachableResourceRewriter().apply(storage, output);
